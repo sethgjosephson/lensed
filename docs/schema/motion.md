@@ -22,6 +22,7 @@ Sets the air gaps of a zoom lens at a zoom position.
 - With a compensator, the thickness of `grow` takes a shift and that of `shrink` its opposite. The shift is solved so the image of an axial point at infinity, at 550 nm on the plane of `sensor.focusPlane` through the iris at that position's wide open f-number, lies as far behind the last surface as at position 0.
 - A lens file lists the states its source tabulates. The Zoom-Nikkor of US 4,452,513 lists the two ends of its range.
 - The zoom lenses of `lenses/patents/photo/` list the zoom states at infinity focus that their source tabulates, and have `sensor.z` `"auto"`. The Cooke Anamorphic/i zoom lists the five zoom positions of Table 1 of US 9,239,449 B2 at focus F1.
+- The anamorphic zooms of `lenses/patents/anamorphic/` have `sensor.z` `"auto"` on the paraxial image (`sensor.focusPlane` `"paraxial"`). US 2016/0103302 A1, Example 1 lists the five zoom positions of the same Table 1 at focus F1. US 3,990,785, Example 1 lists the two states the patent tabulates, f = 25 and f = 125, with the semi diameters set at f = 25.
 - The stop keeps its semi diameter at every zoom position, the one of the first state.
 
 ## lens.focus
@@ -34,24 +35,26 @@ Focuses by moving groups in place of the sensor plane.
 | `gaps[].surface` | none | index of a surface followed by air, before the last | Names the surface whose thickness is the gap. |
 | `gaps[].rate` | none | finite, not 0 | Sets the change of the gap per mm of travel. |
 | `gaps[].rest` | derived | >= 0, mm | Holds the gap without travel, for a gap that `lens.zoom` does not set. |
-| `travel` | derived | mm | Holds the solved travel. |
+| `travel` | derived | mm | Holds the solved travel, negative behind the infinity position. |
 | `openFNumber` | derived | > 0 | Holds the wide open f-number of the prescription without travel. |
 | `squeeze` | derived | > 0 | Holds the anamorphic squeeze of the prescription without travel (`lensSqueeze`), 1 for a spherical lens. |
-| `clamp` | derived | `{requestedMm, closestMm}` | Holds the focus distance asked for and the closest focus, in mm, while the asked distance lies closer than the full travel reaches. |
+| `clamp` | derived | `{requestedMm, closestMm}` | Holds the focus distance asked for and the closest focus, in mm, while the asked distance lies closer than the travel reaches. |
 
 - Each gap takes its thickness without travel plus `rate` times the travel.
 - The travel is solved so the image of an axial point at `sensor.focusDistanceMm`, at 550 nm on the plane of `sensor.focusPlane` (`docs/schema/sensor.md`, Auto focus), lies on the sensor.
 - With `sensor.z` `"auto"` the sensor lies as far behind the last surface as the image of infinity without travel, so the sensor stays in place while the groups move.
-- A set `sensor.z` is a plane of the prescription as moved, measured from the first vertex.
-- The travel runs from 0 to where a closing gap shuts.
-- A focus distance closer than the full travel reaches renders at the closest focus: the full travel, `sensor.focusDistanceMm` set to the distance it focuses on, and `clamp` set (`closest_focus`, the Illinois form of regula falsi in inverse distance). The rig warnings list it as `sensor.focusDistanceMm: <asked> mm is closer than the closest focus; rendered at <closest> mm`.
-- A rig normalized again keeps `clamp` while `sensor.focusDistanceMm` holds its `closestMm`, and drops it when the distance is in reach.
+- A set `sensor.z` is a plane of the prescription as moved, measured from the first vertex. The image reaches it through the plates of `sensor.stack` laid out in front of it.
+- The travel runs forward from 0 to where a gap of negative rate shuts, and back from 0, behind the infinity position, to where a gap of positive rate shuts. Without such a gap it runs to the length of the lens that way.
+- A focus distance closer than the travel reaches renders at the closest focus: the end of the travel that focuses on a distance between infinity and the asked one, the forward end first, `sensor.focusDistanceMm` set to that distance, and `clamp` set (`closest_focus`, the Illinois form of regula falsi in inverse distance). A change of sign of the image that ends farther than 1e-9 mm from the sensor is no closest focus, and an end focuses on a distance only when its paraxial image (`focusZ`) stays on one side of infinity from an object at infinity to that distance. The rig warnings list it as `sensor.focusDistanceMm: <asked> mm is closer than the closest focus; rendered at <closest> mm`.
+- A rig normalized again keeps `clamp` while `sensor.focusDistanceMm` holds its `closestMm`, and drops it when the distance is in reach. It keeps its travel while that end of the travel still focuses on `closestMm`.
 - Any other focus distance out of reach is an error.
 - The shift and the travel are each found first for the paraxial image, as the root nearest the stored value: the search steps from it toward each end of the range in 400 steps, the last step ending on the end, and bisects the first change of sign (`motion_root` in `engine/lensed-core/src/rig.rs`).
+- The travel is sought from 0 to the forward end, then, when that range holds no root, from the back end to 0.
 - From that root, the root for the plane of `sensor.focusPlane` is the first change of sign met stepping outward to both sides at once in the same steps, refined by the Illinois form of regula falsi (Dowell and Jarratt 1971) (`nearest_root`). A stored value that already solves it is kept.
-- A closing gap limits the travel where the edges of its two surfaces meet: its thickness plus the sag of the surface behind it less the sag of the surface in front, at the smaller of their semi diameters and the least over the x and y directions, stays at least 0 (`edge_offsets`). A focus distance past that renders at the closest focus.
+- A closing gap limits the travel where its two surfaces first meet: its thickness plus the sag of the surface behind it less the sag of the surface in front stays at least 0 at the vertex, at the edge (the smaller of their semi diameters), and at 31 heights between, along x and along y (`gap_clearances`). A focus distance past that renders at the closest focus.
 - A lens without `lens.focus` focuses by its sensor plane (`docs/schema/sensor.md`).
 - The 2x anamorphic files built on US 9,341,827 B2 (the patent's rig and the lookalikes made from designs on it) move item 2 of the patent's Table 1 toward the object: surfaces 2 and 3, gap 1 at rate -1 and gap 3 at rate 1, or surfaces 4 and 5 with gaps 3 and 5 for the Cineovision Anamorphic 25mm and Hawk V-Lite Vintage 74 Anamorphic 28mm lookalikes, whose front group has one element more. The ARRI Zeiss Master Anamorphic 100mm lookalike focuses by the sensor plane: its gap closes before 740 mm. The patent's Certificate of Correction tabulates these two gaps at three focus positions, the closest at 740 mm. The closest focus of each file is in Measured.
+- The Minolta Varisoft 85mm moves sub-group AI (surfaces 0 to 7) toward the object: surface 7, the space dA7 of US 4,124,276, at rate 1. No gap closes, so the travel runs to the length of the lens.
 
 One gap with rate 1 in front of the moving group is a group that moves toward the object. Two gaps with rates 1 and -1 around a group move it between its neighbors. Rates in another ratio move two groups at different speeds.
 
@@ -77,3 +80,7 @@ One gap with rate 1 in front of the moving group is a group that moves toward th
 | US 9,341,827 B2, F2 and F3, eflY and eflX at the d line against Table 2 (41.13, 20.59; 39.94, 19.81 mm) | within 0.5 percent |
 | Files of US 9,341,827 B2 above, infinity to 740 mm (800 mm for the 75mm lookalikes), distance between the 550 nm paraxial images of the x z and y z sections | at most 0.115 mm; the sensor plane alone gives 0.58 to 4.37 mm at the closest distance |
 | Closest focus distance, where the edges meet: US 9,341,827 B2; Kowa 40, 50mm; Elite MK4 40mm; Cooke Special Flare 50mm | 441; 429, 520; 429; 488 mm |
+| US 2016/0103302 A1, Example 1, Z1 to Z5, eflY and eflX at the d line against Table 2 (40.01 to 125.01, 20.57 to 64.27 mm) | within 0.25 percent |
+| US 3,990,785, Example 1, f = 25 and f = 125, focal length at the d line of the x z section against the patent's labels | 26.23, 131.34 mm |
+| Minolta Varisoft 85mm, dA7 11.4325 mm (13.45 mm at f = 100), paraxial magnification against the patent's 0.11 | 0.109 |
+| Closest focus distance of the Minolta Varisoft 85mm, the travel at the length of the lens | 132 mm |

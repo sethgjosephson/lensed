@@ -1,6 +1,6 @@
 [package]
 name = "lensed-pack"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Packs a Lensed scene into the GPU tables of one frame: lens tables, paths, emitters, meshes, and the stage tables, with plate input from EXR, PNG, and JPEG."
 license = "Apache-2.0"

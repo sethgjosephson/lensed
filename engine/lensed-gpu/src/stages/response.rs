@@ -1,4 +1,5 @@
 // Sensor response stage (kernels/response.wgsl): photosite noise, mosaic, clip, grain, and shoulder from the summed plate, primary, ghost, and pattern layers.
+// The plate layer passes through the low pass filter and the mosaic: the filter, the mosaic, and the demosaic act on the primary, ghost, and pattern layers, the light Lensed adds.
 // It writes four rgba32float textures at the primary layer size: image, and the difference layers response, noise, and grain.
 // With the AHD demosaic (FLAG_AHD) it runs two more passes into three more textures of that size, the candidates of the clean and the noisy mosaic and their homogeneity, made the first time a scene selects AHD.
 // When the stage runs, its image replaces the composite: readback returns it and an export's beauty frame is it.
@@ -199,7 +200,6 @@ impl Response {
             &pl.sum.get_bind_group_layout(0),
             &[
                 bind::buffer(0, p),
-                bind::view(1, &view(plate)),
                 bind::view(2, &view(&l.primary)),
                 bind::view(3, &view(&l.ghosts)),
                 bind::view(4, &view(&t.source)),
@@ -209,7 +209,7 @@ impl Response {
         let mosaic = gpu.bind_group(
             "responseMosaic",
             &pl.mosaic.get_bind_group_layout(0),
-            &[bind::buffer(0, p), bind::view(5, &view(&t.source)), bind::view(6, &view(&t.clean)), bind::view(7, &view(&t.noisy))],
+            &[bind::buffer(0, p), bind::view(1, &view(plate)), bind::view(5, &view(&t.source)), bind::view(6, &view(&t.clean)), bind::view(7, &view(&t.noisy))],
         );
         // Without AHD the final pass reads the blank texture in place of the AHD textures, which it does not sample.
         let ahd = self.ahd.as_ref().filter(|_| u32::from_le_bytes([params[WORD_FLAGS * 4], params[WORD_FLAGS * 4 + 1], params[WORD_FLAGS * 4 + 2], params[WORD_FLAGS * 4 + 3]]) & FLAG_AHD != 0);
@@ -222,6 +222,7 @@ impl Response {
             &pl.finish.get_bind_group_layout(0),
             &[
                 bind::buffer(0, p),
+                bind::view(1, &view(plate)),
                 bind::view(5, &view(&t.source)),
                 bind::view(8, &view(&t.clean)),
                 bind::view(9, &view(&t.noisy)),

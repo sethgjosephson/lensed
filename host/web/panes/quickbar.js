@@ -8,7 +8,8 @@
 // Condition: the lens's build quality, wear level, and seed, the controls of the rig panel's Condition group (panes/condition.js).
 // Look, Sources, and Mix each have a switch in their header: Look off shows the input alone at gain 1, as the shot came in (layers.js inputOnly); Sources off emits no source (scene emitters.enabled); Mix switches every row, the effects' sections among them, and shows on while any row is on.
 // Look: the exposure of the simulated light (render.exposure), which leaves the plate as it is, and the flare tint (render.flareTint), as on the plugins' Look section.
-// Sources: the extraction threshold, whether the sources of the Sources choice are emitted (the plate's, the USD stage's lights, or both), and the manual source with its brightness.
+// Sources: the Sources choice, the extraction threshold, whether the sources of the Sources choice are emitted (the plate's, the USD stage's lights, or both), and the manual source with its brightness.
+// The Sources choice is the rig's sources.mode in the standalone app (Plate, Position, 3D, Plate + 3D, as the Input section's), and the node's choice in a Nuke window (Plate, 3D, Manual, Plate + 3D, app.setHostSources), which Accept sets on the node.
 // Mix: one row per effect, the plate and the primary image among them, with a checkbox, a gain slider, and a gain field; an effect row's checkbox is its rig section switch, the one the rig panel's section header shows (core/switches.js).
 // Double clicking a row's name, or Enter on it with keyboard focus, opens its group in the rig panel or the Sources tab (LABEL_TARGETS, or the layer's group, the Input group for the plate) and focuses its control; a collapsed column holding the group expands, and a hidden Sources tab is selected, first (ui/layout.js reveal).
 // The Exposure name keeps its double click, which resets the exposure to 0, and the Plate sources and Manual source names toggle their checkboxes.
@@ -18,7 +19,10 @@
 // An effect row's switch is an undoable rig edit; the plate row's switch, solo, and gains are view state (panes/layers.js), saved per viewer and in scenes.
 // Number keys 1 to 9 switch a row while the panel has focus, as they do in the viewport (layerKey of panes/layers.js).
 
-import { h, icon, ICONS, iconButton, prefs } from '../ui/dom.js';
+import { h, icon, ICONS, iconButton, prefs, select, setOptions } from '../ui/dom.js';
+import { SOURCE_MODES } from '../../../core/rig.js';
+import { SOURCE_MODE_LABELS } from './sourceChoice.js';
+import { HOST_SOURCE_OPTIONS, hostSourcesEditable, hostReadsPlate } from './hostSources.js';
 import { scrub, ladderIndex } from '../ui/scrub.js';
 import { animationMode, setAnimated, zoomForFocalLength } from '../../../core/animation.js';
 import { costTag } from '../ui/costs.js';
@@ -77,6 +81,12 @@ export const F_STOPS = [0.5, 0.56, 0.63, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.4, 1.6, 1
 // An f-number to two decimals below 10 and one above, without trailing zeros (2.8, 1.41, 11, 12.7).
 export function formatFNumber(v) {
   return String(Number(v.toFixed(v < 10 ? 2 : 1)));
+}
+
+// The warning of an f-number below the lens's wide open one, which the render opens to wide open (f_number_warning in engine/lensed-session), or '' when the iris closes as asked.
+export function fNumberWarning(asked, open) {
+  if (!(Number.isFinite(asked) && Number.isFinite(open) && open > 0 && asked < open) || formatFNumber(asked) === formatFNumber(open)) return '';
+  return `f/${formatFNumber(asked)} is below the lens's wide open f/${formatFNumber(open)}; rendered at f/${formatFNumber(open)}.`;
 }
 
 // A focal length in mm to one decimal, without a trailing zero (80, 135.2).
@@ -308,7 +318,9 @@ export function createQuickbar(dock, overlay, app, layers) {
     },
   });
   if (app.focusPicker) focus.row.append(app.focusPicker.button());
-  lensSec.node.append(fNumber.row, zoom.row, focus.row);
+  // The warning of an f-number below the lens's wide open one (fNumberWarning), shown under the f-number while it holds.
+  const fNumberNote = h('div', { class: 'row dim warn hidden' });
+  lensSec.node.append(fNumber.row, fNumberNote, zoom.row, focus.row);
   // Condition: the same controls as the rig panel's Condition group (panes/condition.js).
   const conditionSec = section('Condition');
   const condition = conditionControls(app, { build: 'quick.build', wear: 'quick.wear', seed: 'quick.seed' });
@@ -355,6 +367,15 @@ export function createQuickbar(dock, overlay, app, layers) {
 
   // Sources.
   const sources = section('Sources', null, (on) => app.sources?.setSourcesOn(on), 'quick.sources.switch');
+  // The options follow the window: the rig's modes in the standalone app, the node's choices in a Nuke window (sourceOptions); refresh sets them.
+  const MODE_OPTIONS = SOURCE_MODES.map((m) => [m, SOURCE_MODE_LABELS[m]]);
+  const hostEditable = () => !!app.link && hostSourcesEditable(app.link.host);
+  const sourceSel = select(MODE_OPTIONS, app.doc?.sources?.mode, (v) => {
+    if (hostEditable()) app.setHostSources?.(v);
+    else app.edit((d) => { d.sources.mode = v; }, 'sources.mode');
+  }, { doc: 'quick.sources' });
+  let sourceOptions = 'mode';
+  const sourceRow = h('div', { class: 'qp-row qp-condition' }, h('span', { class: 'qp-label', doc: 'quick.sources' }, 'Sources'), sourceSel);
   const thresholdField = scrub({
     value: app.rig.sources.threshold, log: true, format: formatThreshold, min: 1e-3, max: 1e6,
     doc: 'sources.threshold',
@@ -373,7 +394,9 @@ export function createQuickbar(dock, overlay, app, layers) {
   const plateRow = h('label', { class: 'qp-check' }, plateCheck, h('span', null, 'Plate sources'));
   const manualCheck = h('input', { type: 'checkbox', doc: 'quick.manual' });
   manualCheck.addEventListener('change', () => app.sources?.setManual({ on: manualCheck.checked }));
-  const manualRow = h('label', { class: 'qp-check', doc: 'quick.manual' }, manualCheck, h('span', null, 'Manual source'));
+  // The row is named Add manual source on a host's plate choice, where the manual source adds to the plate's sources as the node's Add manual source does.
+  const manualName = h('span', null, 'Manual source');
+  const manualRow = h('label', { class: 'qp-check', doc: 'quick.manual' }, manualCheck, manualName);
   const brightnessField = scrub({
     value: app.sources?.manual.intensity ?? 100, log: true, format: formatAmount, min: 1e-3, max: 1e9,
     doc: 'quick.brightness',
@@ -387,7 +410,7 @@ export function createQuickbar(dock, overlay, app, layers) {
       app.sources?.setManual({ intensity: v });
     },
   });
-  sources.node.append(threshold.row, plateRow, manualRow, brightness.row);
+  sources.node.append(sourceRow, threshold.row, plateRow, manualRow, brightness.row);
   left.append(lensSec.node, conditionSec.node, look.node, sources.node);
 
   // Mix.
@@ -483,6 +506,9 @@ export function createQuickbar(dock, overlay, app, layers) {
     const fTitle = Number.isFinite(openF) ? `Wide open at f/${formatFNumber(openF)}. ${tip('quick.fNumber')}` : tip('quick.fNumber');
     fNumberField.el.title = fTitle;
     fNumber.row.querySelector('.qp-label').title = Number.isFinite(openF) ? `Wide open at f/${formatFNumber(openF)}. ${tip('quick.fNumber.slider')}` : tip('quick.fNumber.slider');
+    const fWarning = fNumberWarning(animatedValue('iris.fNumber'), openF);
+    fNumberNote.textContent = fWarning;
+    fNumberNote.classList.toggle('hidden', !fWarning);
     zoom.row.classList.toggle('hidden', !zoomed);
     condition.refresh();
     if (zoomed) zoom.set(animatedValue('lens.zoom.position') ?? 0, efl);
@@ -501,14 +527,26 @@ export function createQuickbar(dock, overlay, app, layers) {
     tintGain.set(parts.gain);
     tintRow.classList.toggle('dim', !tint?.enabled);
     threshold.set(rig.sources.threshold);
+    // The Sources choice: the node's in a Nuke window, read only and hidden in another host's, the rig's mode in the standalone app.
+    const hostWindow = !!app.link;
+    const wanted = hostEditable() ? 'host' : 'mode';
+    if (wanted !== sourceOptions) {
+      setOptions(sourceSel, wanted === 'host' ? HOST_SOURCE_OPTIONS : MODE_OPTIONS);
+      sourceOptions = wanted;
+    }
+    sourceRow.classList.toggle('hidden', hostWindow && !hostEditable());
+    if (document.activeElement !== sourceSel) sourceSel.value = wanted === 'host' ? app.link.sources : rig.sources.mode;
     const src = app.sources;
     if (src) {
-      // In a host window the node's Sources choice decides what is emitted: the plate switch is hidden, the threshold shows for a plate, the manual rows for the manual source.
+      // In a host window the node's Sources choice decides what is emitted: the plate switch is hidden, the threshold shows for a plate choice, and the manual rows for the manual source and a plate choice, where the switch is the node's Add manual source.
       const hosted = src.hostSources;
-      threshold.row.classList.toggle('hidden', !!hosted && hosted !== 'plate');
+      const plateKind = !!hosted && hostReadsPlate(hosted);
+      threshold.row.classList.toggle('hidden', !!hosted && !plateKind);
       plateRow.classList.toggle('hidden', !!hosted);
-      manualRow.classList.toggle('hidden', !!hosted && hosted !== 'manual');
-      brightness.row.classList.toggle('hidden', !!hosted && hosted !== 'manual');
+      manualRow.classList.toggle('hidden', !!hosted && hosted !== 'manual' && !plateKind);
+      brightness.row.classList.toggle('hidden', !!hosted && hosted !== 'manual' && !plateKind);
+      manualName.textContent = plateKind ? 'Add manual source' : 'Manual source';
+      manualRow.title = plateKind ? tip('quick.manual.add') : tip('quick.manual');
       const m = src.manual;
       manualCheck.checked = !!m.on;
       brightness.set(m.intensity);

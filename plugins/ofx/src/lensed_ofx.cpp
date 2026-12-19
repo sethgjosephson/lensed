@@ -398,6 +398,12 @@ OfxExport int LensedFrameSensorHeight(const char *rigJson, unsigned int cols, un
     return lensed_frame_sensor_height(rigJson, cols, rows, outHeightMm);
 }
 
+// Writes the sensor width and height in mm a frame of cols by rows pixels sets on a rig document (lensed_frame_sensor_size), as the plugin's renders set them; the Nuke node calls it through ctypes for the sizes it shows and its setup views.
+// Returns 0 on success, else the engine's status, with the message in lensed_last_error.
+OfxExport int LensedFrameSensorSize(const char *rigJson, unsigned int cols, unsigned int rows, double *outWidthMm, double *outHeightMm) {
+    return lensed_frame_sensor_size(rigJson, cols, rows, outWidthMm, outHeightMm);
+}
+
 // Writes the nominal anamorphic squeeze of a rig document's lens (lensed_lens_squeeze); the Nuke node calls it through ctypes for its Squeeze knob.
 // Returns 0 on success, else the engine's status, with the message in lensed_last_error.
 OfxExport int LensedLensSqueeze(const char *rigJson, double *outSqueeze) {

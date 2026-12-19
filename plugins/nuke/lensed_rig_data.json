@@ -4481,7 +4481,7 @@
         "OLPF",
         "b",
         null,
-        "Adds a four spot birefringent low pass filter",
+        "Adds a four spot birefringent low pass filter to the light Lensed adds; the plate passes through",
         1
       ],
       [
@@ -4504,7 +4504,7 @@
         "Mosaic",
         "b",
         null,
-        "Adds a Bayer color filter array and its demosaic",
+        "Adds a Bayer color filter array and its demosaic to the light Lensed adds; the plate passes through",
         1
       ],
       [

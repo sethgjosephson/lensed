@@ -291,11 +291,15 @@ A host such as the Nuke node (`docs/NUKE.md`) opens the app on a link file, `<na
 | `link.manualPx` | the host's manual source in its plate's pixels: `on`, `x` from the left, `y` from the bottom, `sizePx` (radius), `brightness`, and the plate's `width` and `height` |
 | `link.lookOn` | the node's Look switch; `false` opens the app showing the input alone |
 | `link.sources` | the node's Sources choice: `"plate"`, `"3d"`, `"manual"`, or `"plate3d"` (the plate and the 3D scene); a link without it is read as `"plate"` |
-| `link.sceneLights` | with `link.sources` `"3d"` or `"plate3d"`, the lights and camera of the 3D scene plugged into the node at `link.frame`: the dict `lights_and_camera` returns (`host/py/lensed_host/usd.py`, `docs/INPUTS.md`) |
+| `link.sceneLights` | the lights and camera of the 3D scene plugged into the node at `link.frame`: the dict `lights_and_camera` returns (`host/py/lensed_host/usd.py`, `docs/INPUTS.md`); always with `link.sources` `"3d"` or `"plate3d"`, and with another choice when the scene has a camera |
+| `link.pixelAspect` | the pixel aspect of the node's input format |
 
 - The app opens the link from `?link=<path>` and reads it with `GET /api/link/read`. The desktop app passes its `--link <path>` argument through.
-- The app places `link.manualPx` as the emitter the plugin makes of that pixel: the direction whose direct path image lands on it (`imageDirection` in `core/starburst.js`) and the angular radius of `platePixelEmitter` in `core/sources.js` (`hostManualFromPixels` in `host/web/panes/hostSources.js`). On Accept it sends back the pixel of the direction's direct path image (`chiefRayImage`, `hostManualToPixels`).
+- The app draws `link.manualPx` as the host renders it: the emitter the host's session makes of that pixel (`add_manual_source` of `engine/lensed-session`, `lensed_pack::optics::host_manual_emitter`, `hostManualEmitter` in `core/sources.js`), on the host's frame of `width` by `height` pixels, with a radius of at least half a pixel. Its direction's direct path image lands on the pixel, its radiance and angular radius are those of `platePixelEmitter` in `core/sources.js`, and it counts as a source on the frame, so with the plate loaded it draws its flares and no disk of its own.
+- The Manual source section shows its angles and radius (`hostManualFromPixels` in `host/web/panes/hostSources.js`). A source moved in the app takes the pixel of its direction's direct path image, and a resized one the radius there (`chiefRayImage`, `hostManualToPixels`); otherwise the pixel and radius stay as the host sent them, through a lens change too.
+- On Accept the app sends back that pixel and radius.
 - `inputs.plate.colorspace` names the primaries of the host's frame.
+- The viewport's desqueeze stretches the link's plate by `link.pixelAspect` when it is not 1, as the host's viewer shows it; the rendered pixels do not change. In a host window the plate's header does not set `sources.plateSqueeze`: the node's Plate choice in the link's rig does.
 - The host's tracking switch travels as `rig.sources.track.enabled`, and the node's Sources switch as `emitters.enabled`, both ways.
 - A scene from a host carries no `lensed` version of its own. The app fills in its current one and migrates the inline rig from the rig's version.
 - A scene that does not load leaves its error in the status line, and the link is not offered.
@@ -311,17 +315,26 @@ The returned `link` block:
 |---|---|
 | `host`, `node` | the host and node of the link |
 | `action` | `"accept"` or `"cancel"` |
-| `lensEdited` | whether the rig changed apart from exposure, threshold, ghost resolution, and the tracking switch |
+| `lensEdited` | whether the rig changed apart from exposure, threshold, ghost resolution, `sources.mode`, and the tracking switch |
 | `ghostScaleEdited` | whether `render.ghostScale` changed |
 | `lookOn` | the Look switch |
 | `manualPx` | on Accept, the manual source in the host's pixels |
+| `sources` | on Accept from Nuke, the window's Sources choice, as `link.sources` names it |
 
 A browser tab the page cannot close shows that the answer was written.
 
 ### Sources in a host window
 
 In a host window the sources pane hides its Input section (mode, plate squeeze, source, channel guesses, USD, video import options) and its open and clear buttons, and refuses dropped or picked plates.
-A read only block titled "From <host> <node>" takes the section's place, driven by `link.sources` (`host/web/panes/hostSources.js`).
+A block titled "From <host> <node>" takes the section's place, driven by `link.sources` (`host/web/panes/hostSources.js`).
+From Nuke the block opens with the line "Plate is set on the node.", shows the Sources choice as a dropdown, and shows the node's Plate choice, `sources.plateSqueeze`, as squeezed anamorphic or spherical or desqueezed (`plateSqueezeLabel`).
+From another host it opens with "Sources and Plate are set on the effect." (`hostSetOn`) and shows both choices read only.
+
+| Window | Sources dropdown of the Quick tab and the block |
+| --- | --- |
+| Standalone | the Quick tab's sets `sources.mode` (Plate, Position, 3D, Plate + 3D), as the Input section's does |
+| From Nuke | sets the window's choice (Plate, 3D, Manual, Plate + 3D, `app.setHostSources`): the block, the emitters, and `sources.mode` follow the table below, and Accept sends it back as `link.sources` |
+| From another host | hidden in the Quick tab, read only in the block |
 
 | `link.sources` | Block | Emitted | `sources.mode` |
 | --- | --- | --- | --- |
@@ -332,9 +345,10 @@ A read only block titled "From <host> <node>" takes the section's place, driven 
 
 - The app asks for the `3d` emitters again when a light control or another field the mapping reads changes (`hostUsdKey`).
 - The engine merges plate sources and scene lights the same way in `lensed_scene_add_scene_lights`.
-- `sources.mode` is set in the rig before the scene loads and does not count toward `lensEdited`.
+- `sources.mode` is set in the rig before the scene loads and when the window's Sources choice changes, and does not count toward `lensEdited`.
 - Light switches and gains are rig edits: they count toward `lensEdited` and travel back with the rig on Accept.
-- The quick panel (`host/web/panes/quickbar.js`) hides the plate switch, shows the threshold for `plate` only, and shows the manual source rows for `manual` only.
+- The quick panel (`host/web/panes/quickbar.js`) hides the plate switch, shows the threshold for `plate` and `plate3d`, and shows the manual source rows for `manual`, and for `plate` and `plate3d` as Add manual source, the node's switch of that name.
+- From Nuke, a change to `manual` switches the manual source on, as the node emits it on Manual.
 
 ## Manual source storage
 

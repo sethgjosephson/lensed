@@ -8,6 +8,7 @@ Describes the sensor, the plates in front of it, and how it records light.
 | `height` | 24 | > 0 | Sets the sensor height in mm. |
 | `cols` | 1920 | integer >= 1 | Sets the frame width in pixels. |
 | `rows` | 1280 | integer >= 1 | Sets the frame height in pixels. |
+| `turn` | absent | boolean | Turns the sensor of a spherical lens with a portrait frame, so its long side runs along the frame's long side; false keeps `width` horizontal. |
 | `z` | `"auto"` | `"auto"` or finite | Sets the sensor plane z in mm. `"auto"` focuses at `focusDistanceMm` at 550 nm on the plane of `focusPlane`. |
 | `focusDistanceMm` | 1e9 | > 0 | Sets the focus distance from the first surface vertex. |
 | `focusPlane` | `"best"` | `"best"`, `"paraxial"` | Sets the plane `"auto"` focuses on: least RMS spot through the iris, or the paraxial image. |
@@ -35,10 +36,28 @@ Describes the sensor, the plates in front of it, and how it records light.
 The kernel radius is sqrt(2) times the RMS spot radius on the sensor of the axial point at the focus distance, 550 nm, 20.955 mm wide frame of 1920 pixels, with the CPU tracer, 2026-12-08.
 
 - Pixels are square on the sensor when `height = width * rows / cols`. Every layer maps sensor millimeters to pixels on each axis separately.
-- A loaded plate, or a host's frame (`lensed_scene_set_sensor_size`), sets `cols` and `rows` to its resolution and `height` through `frameSensorHeight` (`core/sensor.js`, `frame_sensor_height` in lensed-core): square pixels for a squeezed plate or no plate, and `height = width * rows / cols * squeeze` for a desqueezed plate (`sources.plateSqueeze`).
-- In the app, an edit of `width` under a loaded plate sets `height` the same way (`followPlateWidth` in `host/web/app.js`).
+- A loaded plate, or a host's frame (`lensed_scene_set_sensor_size`), sets `cols` and `rows` to its resolution and `width` and `height` through `frameSensorSize` (`core/sensor.js`, `frame_sensor_size` and `frame_size` in lensed-core), below.
 - The squeeze is the lens's nominal squeeze (`nominalSqueeze`, lens.squeeze).
-- The height does not change with `focusDistanceMm`.
+- The size does not change with `focusDistanceMm`.
+
+### Frame
+
+A frame of `cols'` by `rows'` pixels sets the sensor from the rig's `width`, `height`, and own frame `cols` by `rows`, with q the nominal squeeze for a desqueezed plate (`sources.plateSqueeze`) and 1 for a squeezed plate or no plate:
+
+| Case | `width` | `height` |
+|---|---|---|
+| `turn` false, or a nominal squeeze other than 1 | `width` | `width * rows' / cols' * q` |
+| `turn` absent or true, squeeze 1, `rows' <= cols'` | L | `L * rows' / cols'` |
+| `turn` absent or true, squeeze 1, `rows' > cols'` | `L * cols' / rows'` | L |
+
+- L is `height` when `turn` is true and the own frame is portrait (`rows > cols`): the sensor written turned. Otherwise L is `width`.
+- A lens file states a level sensor and no `turn`, so L is its `width` and a landscape frame keeps it: the size is that of `turn` false.
+- A portrait frame turns the sensor as a camera held on its side: a 36 by 24 mm sensor on a 4000 by 6000 pixel plate is 24 mm wide and 36 mm high.
+- The app writes `turn` true with a frame's size unless it is false, so a sensor turned on a portrait frame gives L back as the width of a landscape frame. A rig without `turn` on a portrait own frame, written before the field, turns from its `width`.
+- A width or height the user sets is the horizontal or vertical side as set: the app's rig panel, the depth section, a 3D camera's fit, the Nuke node's Sensor width and Fit to plate, and the plugins' rig overrides and 3D camera patch also set `turn` false (`keepTypedSize` in `host/web/app.js`, `set_value` in `plugins/nuke/lensed_rig.py`, `merge_overrides` in `engine/lensed-ffi/src/rigfields.rs`). Clearing the override of the Nuke node's Sensor width clears that of `turn`.
+- Loading a lens takes the lens file's `width`, `height`, own frame, and `turn`, then sets the current frame (`loadLensFromRigText` in `host/web/app.js`).
+- In the app, an edit of `width` under a loaded plate sets `height` from the frame (`followPlateWidth` in `host/web/app.js`).
+- An anamorphic lens does not turn: its squeeze axis stays horizontal in every engine.
 - Bloom and halation radii (`radiusPx`) are counted in frame pixels on both axes.
 - `reflectance` 0.04 is the normal incidence Fresnel reflectance `((n - 1) / (n + 1))^2` of uncoated glass of index 1.5 (Born and Wolf, Principles of Optics, section 1.5).
 - The sensor plane is a flat mirror at `sensor.z` for ghost paths (`ghosts.overrides`). It has no edge unless `sensor.activeArea` is on.
@@ -94,6 +113,7 @@ Lists flat plates in front of the sensor, scene side first: cover glass, IR cut 
 - The plates are refracting surfaces in every engine. The sensor plane's encounter index is the surface count with the plates, and the enumerator pairs the plate faces like any surface (`i-j` and `s-i` ghosts).
 - On the double Gauss, whose surfaces are 0 to 10, a two plate stack adds faces 11 to 14, the ghosts `i-j` with j from 11 to 14, and `s-11` to `s-14`.
 - With `sensor.z` `"auto"` the focus includes the plates: the focus is found with the plates laid out in front of the lens's own focus and then once more in front of that focus, on the plane of `focusPlane`. A plane parallel plate of thickness t and index n moves the paraxial image by `t (1 - 1 / n)`.
+- With a set `sensor.z` and `lens.focus`, the focus travel brings the image through the plates to the sensor (`docs/schema/motion.md`). Without `lens.focus` a set `sensor.z` stays where it is set.
 - A stack that does not fit between the last lens vertex and the sensor is an error naming both lengths.
 - The contamination's rear element is the last lens surface, not a plate.
 - The values of a new plate are assumptions, not measurements.
@@ -182,9 +202,12 @@ Adds film halation: light that passes the emulsion, reflects at the back of the 
 
 - The stage reads the sum of the plate, primary (with bloom and halation), ghost, and pattern layers at sensor resolution, each at the gain the composite shows it with: the plate at its view gain only, the primary layer at its view gain, and the ghost and pattern layers at the ghost view gain, each of these three times `2^render.exposure`. A layered export sums at unit gains; a plugin render sums the plate at its composite gain and the primary, ghost, and pattern layers at `2^e` of the view exposure (`docs/PLUGINS.md`, composite); the app's PNG preview sums every layer at `2^render.exposure` (`docs/APP.md`, Native render).
 - Order: low pass filter, color filter array, photosite noise, full well clip, demosaic, highlight desaturation, grain, shoulder, and a clip at 0.
+- The plate layer passes through the low pass filter, the color filter array, and the demosaic: those act on the primary, ghost, and pattern layers, the light Lensed adds. Each photosite records the plate's value of its channel plus the filtered added light, and the demosaic interpolates what that adds to the plate, so the noise, the full well clip, the desaturation, the grain, and the shoulder act on the sum.
+- The plate layer is the plate as drawn: relensed, lens blurred, or drawn through the depth of field (`docs/schema/render.md`). The depth of field and the lens blur image the plate's scene through the lens, and the plate's own camera has filtered and sampled that scene already, so the plate they draw passes through too.
+- An export with `render.primarySource` `relensed` draws the relensed plate into the primary layer, which the filter and the mosaic act on.
 - The stage is off unless one of `olpf`, `mosaic`, `noise`, `grain`, or `highlights` is enabled.
 - Each frame is a pure function of the rig, the seeds, and the frame number.
-- The response returns four layers: `image`, and the difference layers `response` (what the filter, mosaic, clip, desaturation, and shoulder change, without noise and grain), `noise`, and `grain`, with source + response + noise + grain = image. Noise is the difference with grain off, and grain is added on top of the noise, both through the same desaturation and shoulder.
+- The response returns four layers: `image`, and the difference layers `response` (what the filter, mosaic, clip, desaturation, and shoulder change, without noise and grain), `noise`, and `grain`, with source + response + noise + grain = image, the source being the plate and the added light. Noise is the difference with grain off, and grain is added on top of the noise, both through the same desaturation and shoulder.
 - Implemented in `core/response.js` (`sensorResponse`, the CPU reference), `kernels/response.wgsl`, `engine/lensed-pack/src/stages/response.rs`, and `engine/lensed-gpu/src/stages/response.rs`.
 
 | Field | Default | Range or values | Does |

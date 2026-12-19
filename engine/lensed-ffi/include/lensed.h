@@ -157,7 +157,7 @@ LensedStatus lensed_scene_set_rig_json(LensedEngine *engine, const char *json);
 LensedStatus lensed_scene_patch_rig(LensedEngine *engine, const char *patch_json);
 
 /* Overrides sensor.cols and sensor.rows of the rig, the resolution of every layer; 0 and 0 go back to the rig's.
- * sensor.height follows them (lensed_core::sensor::frame_sensor_height): sensor.width times rows over cols, times the lens's nominal squeeze (the squeeze without focus travel) for a desqueezed plate. */
+ * sensor.width and sensor.height follow them (lensed_core::sensor::frame_sensor_size): sensor.height is sensor.width times rows over cols, times the lens's nominal squeeze (the squeeze without focus travel) for a desqueezed plate, and with sensor.turn a portrait frame turns the sensor of a spherical lens. */
 LensedStatus lensed_scene_set_sensor_size(LensedEngine *engine, uint32_t cols, uint32_t rows);
 
 /* Sets the view rows, a JSON object {key: shown} over the view row keys, folded into the rig after the patch; a row that can switch sections on sets them to whether it is shown, and contamination, noise, and grain only switch off what the rig has on; "null" clears them. */
@@ -240,6 +240,11 @@ LensedStatus lensed_frame_focal(const char *rig_json, double *out_efl_mm, double
  * rig_json is the rig document before normalization; its sources.plateSqueeze says whether the frame holds a desqueezed plate.
  * cols or rows 0 or a null out_height_mm is LENSED_INVALID_ARGUMENT. */
 LensedStatus lensed_frame_sensor_height(const char *rig_json, uint32_t cols, uint32_t rows, double *out_height_mm);
+
+/* Writes the sensor width and height in mm a host's frame of cols by rows pixels sets on a rig, as lensed_scene_set_sensor_size does (lensed_core::sensor::frame_sensor_size).
+ * rig_json is the rig document before normalization; its sources.plateSqueeze says whether the frame holds a desqueezed plate, and sensor.turn whether a portrait frame turns the sensor.
+ * Either output may be null; cols or rows 0 or both outputs null is LENSED_INVALID_ARGUMENT. */
+LensedStatus lensed_frame_sensor_size(const char *rig_json, uint32_t cols, uint32_t rows, double *out_width_mm, double *out_height_mm);
 
 /* Writes the nominal anamorphic squeeze of a rig's lens (lensed_core::sensor::nominal_squeeze): lens.squeeze when the rig states it, else the squeeze of its prescription without focus travel, 1 for a spherical lens.
  * rig_json is the rig document before normalization.

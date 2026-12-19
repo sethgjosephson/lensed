@@ -62,6 +62,27 @@ pub fn sources_plate_pixel_emitter(
     serde_json::to_string(&e).map_err(|e| JsError::new(&e.to_string()))
 }
 
+/// The emitter of a host's manual source (`hostManualEmitter`), as JSON text: the rig takes the host's frame of cols by rows pixels as a host's sensor size sets it, and the emitter is the one lensed-session's add_manual_source makes of a disk of `radius_px` pixels around continuous pixel (col, row) (lensed_pack::optics::host_manual_emitter).
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn sources_host_manual_emitter(
+    rig_json: &str,
+    cols: u32,
+    rows: u32,
+    col: f64,
+    row: f64,
+    radius_px: f64,
+    r: f64,
+    g: f64,
+    b: f64,
+    index: usize,
+) -> Result<String, JsError> {
+    let mut rig = rig_of(rig_json)?;
+    lensed_core::sensor::set_host_frame(&mut rig, cols, rows);
+    let e = lensed_pack::optics::host_manual_emitter(&rig, col, row, radius_px, [r, g, b], index).map_err(|e| JsError::new(&e.0))?;
+    serde_json::to_string(&e).map_err(|e| JsError::new(&e.to_string()))
+}
+
 /// Which plate emitters `mergeSceneSources` keeps: 1 or 0 per plate emitter, from their directions (three numbers each) and each scene emitter's direction and angular radius (four numbers each).
 #[wasm_bindgen]
 pub fn sources_scene_keeps(plate_dirs: &[f64], scene: &[f64], radius_deg: f64) -> Vec<u8> {

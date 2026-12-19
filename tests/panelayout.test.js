@@ -118,7 +118,7 @@ test('the quick panel sections and their rows', () => {
   assert.deepEqual(sections[0][1], ['f-number', 'Zoom (mm)', 'Focus (m)']);
   assert.deepEqual(sections[1][1], ['Build', 'Wear', 'Seed']);
   assert.deepEqual(sections[2][1], ['Exposure', 'Flare tint']);
-  assert.deepEqual(sections[3][1], ['Threshold', 'Brightness']);
+  assert.deepEqual(sections[3][1], ['Sources', 'Threshold', 'Brightness']);
   assert.deepEqual(sections[4][1], []);
   assert.ok(quick.el.querySelectorAll('.qp-section')[4].querySelectorAll('.qp-layer-name').length > 10);
 });
@@ -149,6 +149,15 @@ test('the quick panel flare tint row edits render.flareTint', () => {
   color.value = '#ff8000';
   fire(color, 'input');
   assert.deepEqual(app.doc.render.flareTint.color.map((c) => Math.round(c * 255)), [255, 128, 0]);
+});
+
+test("the quick panel Sources dropdown edits sources.mode in the standalone app, with the Input section's choices", () => {
+  const { app, quick } = build();
+  const sel = quick.el.querySelectorAll('select').find((s) => s.dataset.doc === 'quick.sources');
+  assert.deepEqual(sel.querySelectorAll('option').map((o) => [o.value, o.textContent]), [['luminance', 'Plate'], ['position', 'Position'], ['usd', '3D'], ['luminance+usd', 'Plate + 3D']]);
+  assert.equal(sel.value, app.doc.sources.mode);
+  choose(sel, 'usd');
+  assert.equal(app.doc.sources.mode, 'usd');
 });
 
 test('custom jumps land under the Condition heading: build in the Condition group, wear in Contamination', () => {

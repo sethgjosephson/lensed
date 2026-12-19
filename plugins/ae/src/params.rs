@@ -142,9 +142,10 @@ pub(crate) fn pixel8(rgb: [f64; 3]) -> ae::Pixel8 {
     ae::Pixel8 { alpha: 255, red: c(rgb[0]), green: c(rgb[1]), blue: c(rgb[2]) }
 }
 
-// Defines the parameter of a rig field, its default the JSON value `def` in the rig's unit; fields do not animate, and the plugin supervises them.
+// Defines the parameter of a rig field, its default the JSON value `def` in the rig's unit; the plugin supervises every field, and only the f-number and the zoom animate (ANIMATED_FIELDS).
 fn add_field(params: &mut ae::Parameters<Pk>, f: &RigField, def: &str) -> Result<(), Error> {
-    let flags = || ParamFlag::CANNOT_TIME_VARY | ParamFlag::SUPERVISE;
+    let animates = ANIMATED_FIELDS.contains(&f.path);
+    let flags = || if animates { ParamFlag::SUPERVISE } else { ParamFlag::CANNOT_TIME_VARY | ParamFlag::SUPERVISE };
     let lo = if f.min[0] == FIELD_NO_MIN { -NO_LIMIT } else { f.min[0] };
     let hi = if f.max[0] == FIELD_NO_MAX { NO_LIMIT } else { f.max[0] };
     let k = key(f.name);
@@ -196,7 +197,59 @@ fn add_field(params: &mut ae::Parameters<Pk>, f: &RigField, def: &str) -> Result
     }
 }
 
-// Defines every parameter, arranged as the OpenFX plugin's panel: Lens, Reset to lens, Open in Lensed, then a group per tab of the Nuke node with a group per section.
+// The top level groups after Lensed, in the order of the Nuke node's tabs: DoF, then the settings tabs.
+pub const TAB_DOF: Pk = Pk("tab_dof");
+pub const TAB_SOURCES: Pk = Pk("tab_sources");
+pub const TAB_BARREL: Pk = Pk("tab_lens");
+pub const TAB_FLARE: Pk = Pk("tab_flare");
+pub const TAB_CONTAMINATION: Pk = Pk("tab_contamination");
+pub const TAB_SENSOR: Pk = Pk("tab_sensor");
+
+// The top level group of a rig section's group, as the Nuke node places it: the Focus and Depth of field sections of the Flare tab go in DoF, and the Lensed tab's fields in Lensed > Lens without a group of their own (None).
+// A tab of the table this plugin does not place gives Some(Pk("")), which a test rejects.
+pub fn section_tab(s: &RigSection) -> Option<Pk> {
+    Some(match (s.tab, s.label) {
+        ("Lensed", _) => return None,
+        ("Flare", "Focus" | "Depth of field") => TAB_DOF,
+        ("Sources", _) => TAB_SOURCES,
+        ("Barrel and hood", _) => TAB_BARREL,
+        ("Flare", _) => TAB_FLARE,
+        ("Contamination", _) => TAB_CONTAMINATION,
+        ("Sensor", _) => TAB_SENSOR,
+        _ => Pk(""),
+    })
+}
+
+// The label of a rig section's group: its own, or "<label> settings" for a section named as its tab, as the Nuke node names Contamination settings.
+pub fn section_label(s: &RigSection) -> String {
+    if s.label == s.tab { format!("{} settings", s.label) } else { s.label.to_string() }
+}
+
+// The parts of the contamination section, each a group: the section's own fields, then each element's (contamination.<element>.*), the rig schema's elements.
+pub const CONTAMINATION_PARTS: [(&str, &str, &str); 5] = [
+    ("", "section_contamination_contamination_settings", "Contamination settings"),
+    ("front", "section_contamination_front", "Front element"),
+    ("rear", "section_contamination_rear", "Rear element"),
+    ("pane", "section_contamination_pane", "Pane"),
+    ("inner", "section_contamination_inner", "Inner surface"),
+];
+
+// The part of CONTAMINATION_PARTS a contamination field's rig path belongs to.
+pub fn contamination_part(path: &str) -> usize {
+    let element = path.strip_prefix("contamination.").and_then(|r| r.split_once('.')).map(|(e, _)| e).unwrap_or("");
+    CONTAMINATION_PARTS.iter().position(|p| !p.0.is_empty() && p.0 == element).unwrap_or(0)
+}
+
+// The index in RIG_SECTIONS of the section of a tab with a label.
+fn section_index(tab: &str, label: &str) -> Option<usize> {
+    RIG_SECTIONS.iter().position(|s| s.tab == tab && s.label == label)
+}
+
+// The rig field of the Depth of field section that switches the stage, shown first in DoF.
+const DOF_ENABLED: &str = "depthOfField.enabled";
+
+// Defines every parameter, arranged as the Nuke node's panel: Lens, Reset to lens, Open in Lensed, Warnings, then a group per tab of the node with a group per section.
+// After Effects matches the parameters of a saved project by their ids (PF_ParamDef uu.id, the crate's hash of each key), so parameters keep their keys and types wherever they sit.
 pub fn setup(params: &mut ae::Parameters<Pk>, _in_data: InData) -> Result<(), Error> {
     let g = globals();
     let defaults = &g.defaults;
@@ -205,6 +258,7 @@ pub fn setup(params: &mut ae::Parameters<Pk>, _in_data: InData) -> Result<(), Er
     let start = start_rig(&lenses_dir());
     let lens_default = g.library.iter().position(|e| e.rel == start).unwrap_or(g.library.len());
     let supervised = || ParamFlag::SUPERVISE | ParamFlag::CANNOT_TIME_VARY;
+    let field = |params: &mut ae::Parameters<Pk>, i: usize| add_field(params, &RIG_FIELDS[i], &defaults[g.field_query[i]]);
 
     add_popup(params, P_LENS, "Lens", &option_refs, lens_default, supervised())?;
     add_button(params, P_RESET, "Reset to lens", "Reset")?;
@@ -241,30 +295,16 @@ pub fn setup(params: &mut ae::Parameters<Pk>, _in_data: InData) -> Result<(), Er
             // The rig fields of the Lensed tab (the f-number and the zoom) sit in its Lens group, under the section rows.
             for (i, f) in RIG_FIELDS.iter().enumerate() {
                 if RIG_SECTIONS[f.section].tab == "Lensed" {
-                    add_field(params, f, &defaults[g.field_query[i]])?;
+                    field(params, i)?;
                 }
             }
             // The lens's nominal squeeze, read only under the rig fields: a property of the lens file, not a rig override, set on each sync.
             params.add_with_flags(P_LENS_SQUEEZE, LENS_SQUEEZE_LABEL, float_def(1.0, 0.0, 100.0, 1.0, 2.0, 3), ParamFlag::CANNOT_TIME_VARY, ParamUIFlags::DISABLED)?;
             Ok(())
         })?;
-        // The focus: from the rig, from a distance or a depth that animate, or from the depth under a point of the comp.
-        params.add_group(Pk("section_focus"), end_key(Pk("section_focus")), "Focus", false, |params| {
-            add_popup(params, P_FOCUS_FROM, "Focus from", &FOCUS_FROM_LABELS, FOCUS_RIG as usize, ParamFlag::CANNOT_TIME_VARY)?;
-            add_float(params, P_FOCUS_DISTANCE, "Focus (mm)", 3000.0, 1e-6, FOCUS_INFINITY_MM, 100.0, 100000.0)?;
-            add_float(params, P_FOCUS_DEPTH, "Focus depth (mm)", 3000.0, 1e-6, FOCUS_INFINITY_MM, 100.0, 100000.0)?;
-            params.add(
-                P_FOCUS_POINT,
-                "Focus point",
-                ae::PointDef::setup(|p| {
-                    p.set_default((50.0, 50.0));
-                    p.set_restrict_bounds(false);
-                }),
-            )
-        })?;
         params.add_group(Pk("section_look"), end_key(Pk("section_look")), "Look", false, |params| {
             add_float(params, P_EXPOSURE, "Exposure", 0.0, -20.0, 20.0, -5.0, 5.0)?;
-            add_check(params, P_FLARE_TINT, "Flare tint", false, ParamFlag::empty())?;
+            add_check(params, P_FLARE_TINT, "Flare tint", false, ParamFlag::SUPERVISE)?;
             params.add(
                 P_FLARE_TINT_COLOR,
                 "Flare tint color",
@@ -277,7 +317,9 @@ pub fn setup(params: &mut ae::Parameters<Pk>, _in_data: InData) -> Result<(), Er
             outputs.extend(g.layers.iter().cloned());
             let outputs: Vec<&str> = outputs.iter().map(|s| s.as_str()).collect();
             add_popup(params, P_OUTPUT, "Output", &outputs, 0, ParamFlag::CANNOT_TIME_VARY)?;
-            add_float(params, P_GHOST_SCALE, "Ghost resolution", 0.0, 0.0, 1.0, 0.0, 1.0)
+            add_float(params, P_GHOST_SCALE, "Ghost resolution", 0.0, 0.0, 1.0, 0.0, 1.0)?;
+            let (lo, hi) = (MEMORY_SHARE_MIN, MEMORY_SHARE_MAX);
+            params.add_with_flags(P_MEMORY_SHARE, "GPU memory share", float_def(MEMORY_SHARE_DEFAULT, lo, hi, lo, hi, precision_of(lo, hi)), ParamFlag::CANNOT_TIME_VARY, ParamUIFlags::empty())
         })?;
         params.add_group(Pk("section_sources"), end_key(Pk("section_sources")), "Sources", false, |params| {
             // The first look's sources: the plate when it takes the plate's sources, else the manual source alone.
@@ -285,7 +327,7 @@ pub fn setup(params: &mut ae::Parameters<Pk>, _in_data: InData) -> Result<(), Er
             add_popup(params, P_SOURCES, "Sources", &SOURCES_LABELS, sources as usize, ParamFlag::CANNOT_TIME_VARY | ParamFlag::SUPERVISE)?;
             add_float(params, P_THRESHOLD, "Threshold", 1.0, 0.0, 1e9, 0.0, 20.0)?;
             add_float(params, P_SOURCE_GAIN, "Gain", 1.0, 0.0, 1e9, 0.0, 100.0)?;
-            add_check(params, P_LIGHT, "Add manual source", FIRST_LOOK_MANUAL, ParamFlag::empty())?;
+            add_check(params, P_LIGHT, "Add manual source", FIRST_LOOK_MANUAL, ParamFlag::SUPERVISE)?;
             add_check(params, P_TRACK, "Track sources", false, ParamFlag::CANNOT_TIME_VARY)?;
             // The manual source starts at the first look's place (a point default is in percent of the layer from its top left), the scene schema's manual intensity, and the first look's radius.
             let (x, y) = manual_position_default();
@@ -301,7 +343,7 @@ pub fn setup(params: &mut ae::Parameters<Pk>, _in_data: InData) -> Result<(), Er
             add_float(params, P_LIGHT_SIZE, "Size", FIRST_LOOK_MANUAL_SIZE_PX, 0.5, 1000.0, 0.5, 50.0)
         })?;
         // The Layers rows in the order of the Nuke node's Layers section: the plate, lens blur, then the registry layers; a layer the node has no row for comes last.
-        params.add_group(Pk("layersGroup"), end_key(Pk("layersGroup")), "Layers", false, |params| {
+        params.add_group(Pk("layersGroup"), end_key(Pk("layersGroup")), "Layers", true, |params| {
             let mut rows: Vec<String> = vec!["plate".to_string(), "lensBlur".to_string()];
             rows.extend(g.layers.iter().filter(|n| *n != "plate" && *n != "response").cloned());
             for n in &g.layers {
@@ -333,16 +375,82 @@ pub fn setup(params: &mut ae::Parameters<Pk>, _in_data: InData) -> Result<(), Er
         })
     })?;
 
-    // Defines the rig field parameters of the sections of a tab, each under its section's group.
-    let rig_sections = |params: &mut ae::Parameters<Pk>, tab: &str| -> Result<(), Error> {
+    // The DoF tab of the Nuke node: the stage's switch, the focus and its picker, the depth layer, then the depth of field settings.
+    let focus_section = section_index("Flare", "Focus");
+    let dof_section = section_index("Flare", "Depth of field");
+    params.add_group(TAB_DOF, end_key(TAB_DOF), "DoF", false, |params| {
+        for (i, f) in RIG_FIELDS.iter().enumerate() {
+            if Some(f.section) == dof_section && f.path == DOF_ENABLED {
+                field(params, i)?;
+            }
+        }
+        // The focus: the rig's Focus distance (mm), Focus (mm), or Focus depth (mm), as Focus from chooses; Focus point picks Focus depth (mm) from the depth under it.
+        params.add_group(Pk("section_focus"), end_key(Pk("section_focus")), "Focus", false, |params| {
+            add_popup(params, P_FOCUS_FROM, "Focus from", &FOCUS_FROM_LABELS, FOCUS_RIG as usize, supervised())?;
+            for (i, f) in RIG_FIELDS.iter().enumerate() {
+                if Some(f.section) == focus_section {
+                    field(params, i)?;
+                }
+            }
+            add_float(params, P_FOCUS_DISTANCE, "Focus (mm)", 3000.0, 1e-6, FOCUS_INFINITY_MM, 100.0, 100000.0)?;
+            add_float(params, P_FOCUS_DEPTH, "Focus depth (mm)", 3000.0, 1e-6, FOCUS_INFINITY_MM, 100.0, 100000.0)?;
+            params.add_with_flags(
+                P_FOCUS_POINT,
+                "Focus point",
+                ae::PointDef::setup(|p| {
+                    p.set_default((50.0, 50.0));
+                    p.set_restrict_bounds(false);
+                }),
+                ParamFlag::SUPERVISE,
+                ParamUIFlags::empty(),
+            )
+        })?;
+        // The depth image of the depth of field: a channel of another layer of the comp, stretched to this layer, in the unit chosen.
+        params.add_group(Pk("section_depth"), end_key(Pk("section_depth")), "Depth", false, |params| {
+            params.add(P_DEPTH_LAYER, "Depth layer", ae::LayerDef::new())?;
+            add_popup(params, P_DEPTH_CHANNEL, "Depth channel", &DEPTH_CHANNEL_LABELS, 0, ParamFlag::CANNOT_TIME_VARY)?;
+            add_popup(params, P_DEPTH_UNIT, "Depth unit", &DEPTH_UNIT_LABELS, DEPTH_UNIT_DEFAULT, ParamFlag::CANNOT_TIME_VARY)?;
+            add_check(params, P_DEPTH_INVERSE, "Inverse depth", false, ParamFlag::CANNOT_TIME_VARY)?;
+            add_check(params, P_DEPTH_RAW, "Raw depth", false, ParamFlag::CANNOT_TIME_VARY)
+        })?;
+        if let Some(s) = dof_section {
+            let key = key(RIG_SECTIONS[s].name);
+            params.add_group(key, end_key(key), &section_label(&RIG_SECTIONS[s]), true, |params| {
+                for (i, f) in RIG_FIELDS.iter().enumerate() {
+                    if f.section == s && f.path != DOF_ENABLED {
+                        field(params, i)?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    })?;
+
+    // Defines the rig field parameters of the sections of a top level group, each under its section's group; the DoF sections are placed above.
+    let rig_sections = |params: &mut ae::Parameters<Pk>, tab: Pk| -> Result<(), Error> {
         for (s, section) in RIG_SECTIONS.iter().enumerate() {
-            if section.tab != tab {
+            if section_tab(section) != Some(tab) || tab == TAB_DOF {
                 continue;
             }
-            params.add_group(key(section.name), end_key(key(section.name)), section.label, true, |params| {
+            if tab == TAB_CONTAMINATION {
+                // The contamination section is split by element, each part a group.
+                for (part, (_, name, label)) in CONTAMINATION_PARTS.iter().enumerate() {
+                    params.add_group(key(name), end_key(key(name)), label, true, |params| {
+                        for (i, f) in RIG_FIELDS.iter().enumerate() {
+                            if f.section == s && contamination_part(f.path) == part {
+                                field(params, i)?;
+                            }
+                        }
+                        Ok(())
+                    })?;
+                }
+                continue;
+            }
+            params.add_group(key(section.name), end_key(key(section.name)), &section_label(section), true, |params| {
                 for (i, f) in RIG_FIELDS.iter().enumerate() {
                     if f.section == s {
-                        add_field(params, f, &defaults[g.field_query[i]])?;
+                        field(params, i)?;
                     }
                 }
                 Ok(())
@@ -351,17 +459,10 @@ pub fn setup(params: &mut ae::Parameters<Pk>, _in_data: InData) -> Result<(), Er
         Ok(())
     };
 
-    params.add_group(Pk("tab_sources"), end_key(Pk("tab_sources")), "Sources", true, |params| {
+    params.add_group(TAB_SOURCES, end_key(TAB_SOURCES), "Source settings", true, |params| {
         params.add_group(Pk("section_input"), end_key(Pk("section_input")), "Input", true, |params| {
             add_popup(params, P_PLATE_SQUEEZE, "Plate", &PLATE_SQUEEZE_LABELS, 0, ParamFlag::CANNOT_TIME_VARY)?;
             add_popup(params, P_COLORSPACE, "Colorspace", &COLORSPACE_LABELS, COLORSPACE_DEFAULT as usize, ParamFlag::CANNOT_TIME_VARY)
-        })?;
-        // The depth image of the depth of field: a channel of another layer of the comp, stretched to this layer, in the unit chosen.
-        params.add_group(Pk("section_depth"), end_key(Pk("section_depth")), "Depth layers", true, |params| {
-            params.add(P_DEPTH_LAYER, "Depth layer", ae::LayerDef::new())?;
-            add_popup(params, P_DEPTH_CHANNEL, "Depth channel", &DEPTH_CHANNEL_LABELS, 0, ParamFlag::CANNOT_TIME_VARY)?;
-            add_popup(params, P_DEPTH_UNIT, "Depth unit", &DEPTH_UNIT_LABELS, DEPTH_UNIT_DEFAULT, ParamFlag::CANNOT_TIME_VARY)?;
-            add_check(params, P_DEPTH_INVERSE, "Inverse depth", false, ParamFlag::CANNOT_TIME_VARY)
         })?;
         params.add_group(Pk("section_3d_scene"), end_key(Pk("section_3d_scene")), "3D scene", true, |params| {
             add_button(params, P_SCENE_LIGHTS, "Scene lights", "Choose...")?;
@@ -393,17 +494,17 @@ pub fn setup(params: &mut ae::Parameters<Pk>, _in_data: InData) -> Result<(), Er
             }
             Ok(())
         })?;
-        rig_sections(params, "Sources")
+        rig_sections(params, TAB_SOURCES)
     })?;
 
-    params.add_group(Pk("tab_lens"), end_key(Pk("tab_lens")), "Lens", true, |params| {
+    params.add_group(TAB_BARREL, end_key(TAB_BARREL), "Barrel and hood", true, |params| {
         let mut labels: Vec<&str> = BARREL_PRESETS.iter().map(|p| p.label).collect();
         labels.push(CUSTOM_PRESET);
         add_popup(params, P_BARREL_PRESET, "Barrel preset", &labels, match_preset(BARREL_PRESETS, BARREL_PRESET_CONDITIONS, defaults), supervised())?;
-        rig_sections(params, "Lens")
+        rig_sections(params, TAB_BARREL)
     })?;
-    params.add_group(Pk("tab_flare"), end_key(Pk("tab_flare")), "Flare", true, |params| rig_sections(params, "Flare"))?;
-    params.add_group(Pk("tab_contamination"), end_key(Pk("tab_contamination")), "Contamination", true, |params| {
+    params.add_group(TAB_FLARE, end_key(TAB_FLARE), "Flare", true, |params| rig_sections(params, TAB_FLARE))?;
+    params.add_group(TAB_CONTAMINATION, end_key(TAB_CONTAMINATION), "Contamination", true, |params| {
         let mut labels: Vec<&str> = CONTAMINATION_PRESETS.iter().map(|p| p.label).collect();
         labels.push(CUSTOM_PRESET);
         add_popup(
@@ -414,9 +515,9 @@ pub fn setup(params: &mut ae::Parameters<Pk>, _in_data: InData) -> Result<(), Er
             match_preset(CONTAMINATION_PRESETS, CONTAMINATION_PRESET_CONDITIONS, defaults),
             supervised(),
         )?;
-        rig_sections(params, "Contamination")
+        rig_sections(params, TAB_CONTAMINATION)
     })?;
-    params.add_group(Pk("tab_sensor"), end_key(Pk("tab_sensor")), "Sensor", true, |params| rig_sections(params, "Sensor"))?;
+    params.add_group(TAB_SENSOR, end_key(TAB_SENSOR), "Sensor", true, |params| rig_sections(params, TAB_SENSOR))?;
 
     params.add_group(Pk("flickerGroup"), end_key(Pk("flickerGroup")), "Flicker", true, |params| {
         for f in FLICKER_PARAMS {
@@ -429,11 +530,25 @@ pub fn setup(params: &mut ae::Parameters<Pk>, _in_data: InData) -> Result<(), Er
         }
         Ok(())
     })?;
-    // After Effects finds the parameters of a saved project by their places, so a parameter added later goes after every other.
-    let (lo, hi) = (MEMORY_SHARE_MIN, MEMORY_SHARE_MAX);
-    params.add_with_flags(P_MEMORY_SHARE, "GPU memory share", float_def(MEMORY_SHARE_DEFAULT, lo, hi, lo, hi, precision_of(lo, hi)), ParamFlag::CANNOT_TIME_VARY, ParamUIFlags::empty())?;
-    add_check(params, P_DEPTH_RAW, "Raw depth", false, ParamFlag::CANNOT_TIME_VARY)?;
+    // Group keys of projects saved by earlier versions that the panel no longer uses, kept as empty invisible groups.
+    for k in OBSOLETE_GROUPS {
+        add_invisible_group(params, k)?;
+    }
+    Ok(())
+}
 
+// The Focus section's group of the Flare tab, whose field DoF > Focus holds.
+pub const OBSOLETE_GROUPS: [Pk; 1] = [Pk("section_flare_focus")];
+
+// Adds an empty group, its start and its end invisible, under the ids of its keys.
+fn add_invisible_group(params: &mut ae::Parameters<Pk>, k: Pk) -> Result<(), Error> {
+    for (k, kind, name) in [(k, ae::ParamType::GroupStart, " "), (end_key(k), ae::ParamType::GroupEnd, " ")] {
+        params.add_customized(k, name, ae::NullDef::new(), |d| {
+            d.as_mut().param_type = kind.into();
+            d.set_ui_flag(ParamUIFlags::INVISIBLE, true);
+            -1
+        })?;
+    }
     Ok(())
 }
 
@@ -524,15 +639,69 @@ pub fn switch_row(doc: &mut RigDoc, key: &str, on: bool) {
     }
 }
 
-// The first look of a new instance: its rows are converted, and each first look row the rig has off writes its switches on (the rows' switches start on by their defaults, row_default).
+// The first look of a new instance: its rows are converted, its Mechanism follows the rig file, and each first look row the rig has off writes its switches on (the rows' switches start on by their defaults, row_default).
 pub fn first_look(doc: &mut RigDoc) {
     doc.rows = ROWS_VERSION;
+    doc.mechanism = MECHANISM_FOLLOWS;
     let Some(on) = rows_on(&doc.rig_text(), &doc.overrides) else { return };
     for key in FIRST_LOOK_ROWS_ON {
         if row_index(key).is_some_and(|k| !on[k]) {
             switch_row(doc, key, true);
         }
     }
+}
+
+// The rig path of Mechanism, and the Mechanism states of RigDoc mechanism.
+pub const MECHANISM_PATH: &str = "iris.mechanism.enabled";
+pub const MECHANISM_UNSET: u32 = 0;
+pub const MECHANISM_FOLLOWS: u32 = 1;
+pub const MECHANISM_KEPT_OFF: u32 = 2;
+
+// Sets the Mechanism state of a project saved before 0.1.2 once: 2 with a rig override of Mechanism off while the rig file has it on and no override of the user's sets it on, else 1.
+// A rig file that does not read sets nothing yet; true when the rig state changed.
+pub fn keep_mechanism(doc: &mut RigDoc) -> bool {
+    if doc.mechanism != MECHANISM_UNSET {
+        return false;
+    }
+    let rig = doc.rig_text();
+    if rig.is_empty() {
+        return false;
+    }
+    let Some(rendered) = values_of(&rig, &doc.overrides, &[MECHANISM_PATH]) else { return false };
+    // An override of the user's that switches Mechanism on stays.
+    let own = values_of("", &doc.overrides, &[MECHANISM_PATH]).unwrap_or_default();
+    let keep = rendered[0] == "true" && own.first().is_none_or(|v| v != "true");
+    if keep && !merge(doc, &patch_of(MECHANISM_PATH, "false")) {
+        return false;
+    }
+    doc.mechanism = if keep { MECHANISM_KEPT_OFF } else { MECHANISM_FOLLOWS };
+    true
+}
+
+// Lets Mechanism follow the rig file from now on: removes the override keep_mechanism wrote and sets the Mechanism state to 1.
+pub fn follow_mechanism(doc: &mut RigDoc) {
+    if doc.mechanism == MECHANISM_FOLLOWS {
+        return;
+    }
+    if doc.mechanism == MECHANISM_KEPT_OFF && !merge(doc, &patch_of(MECHANISM_PATH, "null")) {
+        return;
+    }
+    doc.mechanism = MECHANISM_FOLLOWS;
+}
+
+// Points the rig state at another rig file, whose Mechanism it then follows; the same rig file changes nothing.
+pub fn set_rig(doc: &mut RigDoc, rig: String) {
+    if rig == doc.rig {
+        return;
+    }
+    doc.rig = rig;
+    follow_mechanism(doc);
+}
+
+// Reset to lens: removes every rig override, and Mechanism follows the rig file.
+pub fn reset_to_lens(doc: &mut RigDoc) {
+    doc.overrides.clear();
+    doc.mechanism = MECHANISM_FOLLOWS;
 }
 
 // Converts the rows of a saved project once (RigDoc rows): each view row's switch as converted_rows sets it; a row whose switches are rig field parameters and that the conversion switches off writes them off; `keep` names a parameter the user just changed, which keeps its value.
@@ -701,10 +870,42 @@ fn set_field_param(params: &mut ae::Parameters<Pk>, f: &RigField, value: &str) {
     }
 }
 
-// The rig path of the Zoom parameter, a field only a lens with lens.zoom has.
-const ZOOM_PATH: &str = "lens.zoom.position";
+// The rig path of the Zoom parameter, a field only a lens with lens.zoom has, and of the f-number.
+pub const ZOOM_PATH: &str = "lens.zoom.position";
+pub const FNUMBER_PATH: &str = "iris.fNumber";
+// The rig fields whose parameters animate: with keyframes the parameter's value at each frame renders (render::frame_patch), without them the rig state's value.
+pub const ANIMATED_FIELDS: [&str; 2] = [FNUMBER_PATH, ZOOM_PATH];
+
+// Whether a parameter has keyframes (PF_GetKeyframeCount).
+pub fn keyed(params: &ae::Parameters<Pk>, k: Pk) -> bool {
+    let Some(index) = params.index(k) else { return false };
+    let in_data = params.in_data();
+    ae::pf::suites::ParamUtils::new().and_then(|u| u.keyframe_count(in_data.effect_ref(), index as i32)).is_ok_and(|n| n > 0)
+}
+
+// Whether the plugin leaves a field's parameter and the rig state alone: an animated field with keyframes, whose keyframes are its values.
+// A sync (after any change, a Lens choice, a Rig file, Reset to lens, or an answer of the app) does not set it, and an edit of it writes no rig override.
+pub fn keeps_keys(path: &str, has_keys: bool) -> bool {
+    has_keys && ANIMATED_FIELDS.contains(&path)
+}
+
+// Writes the value of each animated field without keyframes into the rig overrides where it differs from the rig state's, at a change by the user of another parameter, so the rig state holds what the control shows and renders.
+// They differ after the user removes a field's keyframes, which leaves the control at a value the plugin was not told of.
+pub fn adopt_animated(params: &mut ae::Parameters<Pk>, doc: &mut RigDoc, changed: Pk) {
+    for (i, f) in RIG_FIELDS.iter().enumerate() {
+        if ANIMATED_FIELDS.contains(&f.path) && key(f.name) != changed {
+            field_edited(params, doc, i);
+        }
+    }
+}
+
+// Whether a field's parameter has keyframes the plugin leaves alone (keeps_keys).
+fn field_keeps_keys(params: &ae::Parameters<Pk>, f: &RigField) -> bool {
+    ANIMATED_FIELDS.contains(&f.path) && keeps_keys(f.path, keyed(params, key(f.name)))
+}
 
 // Sets every rig field parameter, the Lens choice, the two preset choices, and the read only Squeeze to the rig the instance renders with: the rig file under the rig overrides.
+// An animated field with keyframes is left as it is (keeps_keys).
 pub fn sync(params: &mut ae::Parameters<Pk>, doc: &RigDoc) {
     let g = globals();
     let text = doc.rig_text();
@@ -716,7 +917,9 @@ pub fn sync(params: &mut ae::Parameters<Pk>, doc: &RigDoc) {
         set_float(params, P_LENS_SQUEEZE, squeeze);
     }
     for (i, f) in RIG_FIELDS.iter().enumerate() {
-        set_field_param(params, f, &values[g.field_query[i]]);
+        if !field_keeps_keys(params, f) {
+            set_field_param(params, f, &values[g.field_query[i]]);
+        }
     }
     set_popup(params, P_LENS, lens_choice(&g.library, doc) as i32);
     set_popup(params, P_BARREL_PRESET, match_preset(BARREL_PRESETS, BARREL_PRESET_CONDITIONS, &values) as i32);
@@ -763,9 +966,12 @@ fn normalized(p: &str) -> String {
     if cfg!(windows) { p.to_lowercase() } else { p }
 }
 
-// A rig field edited on its parameter becomes a rig override, unless it is the value the rig renders with; switching a contamination component on also switches the contamination section and its layer row on.
+// A rig field edited on its parameter becomes a rig override, unless it is the value the rig renders with or a field with keyframes (keeps_keys); switching a contamination component on also switches the contamination section and its layer row on.
 fn field_edited(params: &mut ae::Parameters<Pk>, doc: &mut RigDoc, i: usize) {
     let f = &RIG_FIELDS[i];
+    if field_keeps_keys(params, f) {
+        return;
+    }
     let value = field_param_json(params, f);
     let rig = doc.rig_text();
     if let Some(values) = field_values(&rig, &doc.overrides) {
@@ -868,18 +1074,18 @@ pub fn changed(id: u64, doc: &mut RigDoc, params: &mut ae::Parameters<Pk>, k: Pk
     }
     if k == P_RIG_FILE {
         if let Some(path) = choose_file("Rig file", &lenses_dir()) {
-            doc.rig = path;
+            set_rig(doc, path);
         }
     } else if k == P_LENS {
         // A library lens chosen sets the rig file; Custom rig file... asks for a file, and the sync points the choice back at the rig's lens when it is the library's.
         let i = popup_value(params, P_LENS);
         if i >= 0 && (i as usize) < g.library.len() {
-            doc.rig = g.library[i as usize].rel.clone();
+            set_rig(doc, g.library[i as usize].rel.clone());
         } else if let Some(path) = choose_file("Rig file", &lenses_dir()) {
-            doc.rig = path;
+            set_rig(doc, path);
         }
     } else if k == P_RESET {
-        doc.overrides.clear();
+        reset_to_lens(doc);
     } else if let Some(key) = g.view_rows.iter().find(|n| enable_key(n) == k) {
         // A row's switch is its effect's switch in the rig: switched on over a rig that has the effect off, it writes what switching the effect on writes; switched off, it writes its switches off.
         let want = check_value(params, k);
@@ -897,6 +1103,10 @@ pub fn changed(id: u64, doc: &mut RigDoc, params: &mut ae::Parameters<Pk>, k: Pk
     } else if k == P_BARREL_PRESET || k == P_CONTAMINATION_PRESET {
         preset_chosen(params, doc, k == P_BARREL_PRESET);
     } else if let Some(i) = RIG_FIELDS.iter().position(|f| f.name == k.0 || (f.kind == b'v' && (0..3).any(|kk| component_key(f, kk) == k))) {
+        // Mechanism set by the user follows the rig file from now on, under the user's own override.
+        if RIG_FIELDS[i].path == MECHANISM_PATH {
+            follow_mechanism(doc);
+        }
         field_edited(params, doc, i);
     } else {
         return Ok(());
@@ -905,10 +1115,46 @@ pub fn changed(id: u64, doc: &mut RigDoc, params: &mut ae::Parameters<Pk>, k: Pk
     Ok(())
 }
 
+// The warnings a pick of Focus point that finds no depth leaves in the Warnings rows until the next render.
+const PICK_NO_LAYER: &str = "Focus point needs a depth layer; Focus depth (mm) is unchanged";
+const PICK_UNCOVERED: &str = "no depth layer covers Focus point; Focus depth (mm) is unchanged";
+
+// The Focus depth (mm) a pick sets: the depth found, kept to the range of the parameter; None when the pick found no depth.
+pub fn focus_after_pick(pick: crate::render::Pick) -> Option<f64> {
+    match pick {
+        crate::render::Pick::Depth(d) => Some(if d.is_nan() { FOCUS_INFINITY_MM } else { d.clamp(1e-6, FOCUS_INFINITY_MM) }),
+        _ => None,
+    }
+}
+
+// Focus point moved by the user: reads the depth under Focus point at the current time into Focus depth (mm) and sets Focus from to Depth; without a depth there it leaves both.
+// A Focus depth (mm) with keyframes takes the depth as a keyframe at the current time.
+pub fn pick_focus(id: u64, doc: &RigDoc, params: &mut ae::Parameters<Pk>, in_data: InData) {
+    let (pick, warning) = match crate::render::pick_depth(doc, in_data, params) {
+        Ok(p @ crate::render::Pick::NoLayer) => (p, Some(PICK_NO_LAYER.to_string())),
+        Ok(p @ crate::render::Pick::Uncovered) => (p, Some(PICK_UNCOVERED.to_string())),
+        Ok(p) => (p, None),
+        Err(Failure::Cancel) => return,
+        Err(Failure::Skip(m) | Failure::Error(m)) => (crate::render::Pick::NoLayer, Some(m)),
+    };
+    debug_log(|| format!("pick: {pick:?}"));
+    if let Some(d) = focus_after_pick(pick) {
+        set_float(params, P_FOCUS_DEPTH, d);
+        set_popup(params, P_FOCUS_FROM, FOCUS_DEPTH);
+    }
+    // The pick's warning replaces an earlier pick's in the rows of the last render.
+    if let Ok(mut s) = slot(id).lock() {
+        s.warnings.retain(|w| !w.starts_with("Focus point needs") && !w.starts_with("no depth layer covers"));
+        if let Some(w) = warning {
+            s.warnings.insert(0, w);
+        }
+    }
+}
+
 // The longest name After Effects shows for a parameter, in bytes, less the terminating zero.
 pub const NAME_MAX: usize = 31;
 
-// A warning as a row of the Warnings group shows it, cut to the name length: the depth of field without a depth layer, the closest focus, an unknown field, or the start of any other.
+// A warning as a row of the Warnings group shows it, cut to the name length: the depth of field without a depth layer, the f-number rendered for one below wide open, the closest focus, an unknown field, or the start of any other.
 pub fn short_warning(w: &str) -> String {
     let text = if w.starts_with("depth of field is on") {
         "No depth layer".to_string()
@@ -916,6 +1162,8 @@ pub fn short_warning(w: &str) -> String {
         "Focus point needs depth".to_string()
     } else if w.starts_with("no depth layer covers") {
         "No depth at Focus point".to_string()
+    } else if let Some(at) = w.find("iris.fNumber: ").and_then(|_| w.find("rendered at ")) {
+        format!("Rendered at {}", &w[at + "rendered at ".len()..])
     } else if let Some(at) = w.find("rendered at ") {
         format!("Focus clamped to {}", &w[at + "rendered at ".len()..])
     } else if let Some(field) = w.strip_prefix("rig: ").and_then(|r| r.strip_suffix(": unknown field")) {
@@ -948,9 +1196,33 @@ pub fn warning_rows(lens: Vec<String>, note: Option<String>, warnings: &[String]
     rows
 }
 
-// Sets the names of the Warnings rows (warning_rows), on PF_Cmd_UPDATE_PARAMS_UI and after a user's change.
+// Whether each Warnings row is hidden: a row after the first that holds no warning.
+pub fn hidden_rows(rows: &[String]) -> Vec<bool> {
+    rows.iter().enumerate().map(|(i, name)| i > 0 && name.trim().is_empty()).collect()
+}
+
+// Hides the Warnings rows hidden_rows names and shows the others through their streams' hidden flag (AEGP_SetDynamicStreamFlag, as the SDK's Supervisor sample hides parameters).
+// The flag is a user interface state, set without an undo step.
+fn show_warning_rows(params: &ae::Parameters<Pk>, in_data: InData, rows: &[String]) -> Result<(), Error> {
+    use ae::aegp::suites::{DynamicStream, Effect, PFInterface, Stream};
+    let Some(&plugin_id) = AEGP_ID.get() else { return Err(Error::Generic) };
+    let effect = PFInterface::new()?.new_effect_for_effect(in_data.effect_ref(), plugin_id)?;
+    let result = (|| {
+        let (streams, flags) = (Stream::new()?, DynamicStream::new()?);
+        for (k, hide) in P_WARNINGS.iter().zip(hidden_rows(rows)) {
+            let Some(index) = params.index(*k) else { continue };
+            let stream = streams.new_effect_stream_by_index(effect, plugin_id, index as i32)?;
+            flags.set_dynamic_stream_flag(&stream, ae::aegp::DynamicStreamFlags::Hidden, false, hide)?;
+        }
+        Ok(())
+    })();
+    Effect::new()?.dispose_effect(effect)?;
+    result
+}
+
+// Sets the names of the Warnings rows (warning_rows), on PF_Cmd_UPDATE_PARAMS_UI and after a user's change, and hides the rows after the first that hold no warning.
 // Each row's name is set on a copy of its parameter, which PF_UpdateParamUI takes.
-pub fn show_warnings(id: u64, params: &mut ae::Parameters<Pk>, doc: &RigDoc) {
+pub fn show_warnings(id: u64, params: &mut ae::Parameters<Pk>, doc: &RigDoc, in_data: InData) {
     let (warnings, skipped) = slot(id).lock().map(|s| (s.warnings.clone(), s.skipped)).unwrap_or_default();
     let lens = crate::report::missing_lens_rows(&doc.rig, &doc.resolved_rig_path(), |p| std::path::Path::new(p).is_file());
     let note = lens_note(&globals().library, doc, popup_value(params, P_LENS));
@@ -966,7 +1238,46 @@ pub fn show_warnings(id: u64, params: &mut ae::Parameters<Pk>, doc: &RigDoc) {
         };
         results.push(format!("{name:?} {result:?}"));
     }
-    debug_log(|| format!("warnings rows: {}", results.join(", ")));
+    let hidden = show_warning_rows(params, in_data, &rows);
+    debug_log(|| format!("warnings rows: {}, hidden {:?} {hidden:?}", results.join(", "), hidden_rows(&rows)));
+}
+
+// The rig field the Rig choice of Focus from focuses at.
+pub const RIG_FOCUS: Pk = Pk("rig_sensor_focusDistanceMm");
+
+// Whether each control that applies only under another's value is enabled: the focus of the Focus from choice, Flare tint color under Flare tint, the manual source under Add manual source, and the plate's Threshold, Gain, and Track sources under a Sources choice that reads the plate.
+pub fn enable_rules(focus_from: i32, flare_tint: bool, manual: bool, sources: i32) -> Vec<(Pk, bool)> {
+    let plate = reads_plate(sources);
+    vec![
+        (RIG_FOCUS, focus_from == FOCUS_RIG),
+        (P_FOCUS_DISTANCE, focus_from == FOCUS_DISTANCE),
+        (P_FOCUS_DEPTH, focus_from == FOCUS_DEPTH),
+        (P_FLARE_TINT_COLOR, flare_tint),
+        (P_LIGHT_POSITION, manual),
+        (P_LIGHT_BRIGHTNESS, manual),
+        (P_LIGHT_SIZE, manual),
+        (P_THRESHOLD, plate),
+        (P_SOURCE_GAIN, plate),
+        (P_TRACK, plate),
+    ]
+}
+
+// Grays out the controls enable_rules turns off and enables the others, on PF_Cmd_UPDATE_PARAMS_UI and after a user's change; each flag is set on a copy of its parameter passed to PF_UpdateParamUI.
+pub fn show_enables(params: &mut ae::Parameters<Pk>) {
+    let rules = enable_rules(popup_value(params, P_FOCUS_FROM), check_value(params, P_FLARE_TINT), check_value(params, P_LIGHT), popup_value(params, P_SOURCES));
+    let mut results = Vec::new();
+    for (k, on) in rules {
+        let Ok(p) = params.get(k) else { continue };
+        if p.ui_flags().contains(ParamUIFlags::DISABLED) == !on {
+            continue;
+        }
+        let mut copy = ae::ParamDef::clone(&p);
+        copy.set_ui_flag(ParamUIFlags::DISABLED, !on);
+        results.push(format!("{k:?} {on} {:?}", copy.update_param_ui()));
+    }
+    if !results.is_empty() {
+        debug_log(|| format!("enables: {}", results.join(", ")));
+    }
 }
 
 #[cfg(test)]
@@ -1044,8 +1355,23 @@ mod tests {
         assert_eq!(warning_rows(Vec::new(), None, &strs(&["cannot read the rig file D:/r/a.35mm.json"]), true), strs(&["Unreadable rig: a.35mm", " ", " "]));
         let four = strs(&["depth of field is on with Use depth and no depth layer is chosen, so it is not drawn", "rig: a.b: unknown field", "rig: c: unknown field", "rig: d: unknown field"]);
         assert_eq!(warning_rows(Vec::new(), None, &four, false), strs(&["No depth layer", "Unknown: b", "2 more warnings"]));
+        let f = vec!["rig: iris.fNumber: f/1 is below the lens's wide open f/1.95; rendered at f/1.95".to_string()];
+        assert_eq!(warning_rows(Vec::new(), None, &f, false), strs(&["Rendered at f/1.95", " ", " "]));
         assert_eq!(warning_rows(Vec::new(), Some("Renders x".to_string()), &[], false), strs(&["Renders x", " ", " "]));
         assert_eq!(warning_rows(Vec::new(), None, &[], false), strs(&["None", " ", " "]));
+    }
+
+    // The rows after the first that hold no warning are hidden; the first always shows, "None" when there is no warning.
+    #[test]
+    fn the_warnings_rows_without_a_warning_are_hidden() {
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        assert_eq!(hidden_rows(&warning_rows(Vec::new(), None, &[], false)), [false, true, true]);
+        let f = strs(&["rig: iris.fNumber: f/1 is below the lens's wide open f/1.95; rendered at f/1.95"]);
+        assert_eq!(hidden_rows(&warning_rows(Vec::new(), None, &f, false)), [false, true, true]);
+        let two = strs(&["depth of field is on with Use depth and no depth layer is chosen, so it is not drawn", "rig: a.b: unknown field"]);
+        assert_eq!(hidden_rows(&warning_rows(Vec::new(), None, &two, false)), [false, false, true]);
+        let four = strs(&["rig: a: unknown field", "rig: b: unknown field", "rig: c: unknown field", "rig: d: unknown field"]);
+        assert_eq!(hidden_rows(&warning_rows(Vec::new(), None, &four, false)), [false, false, false]);
     }
 
     #[test]
@@ -1057,6 +1383,18 @@ mod tests {
         std::fs::create_dir_all(&empty).unwrap();
         assert_eq!(start_rig(&empty.to_string_lossy()), DEFAULT_RIG);
         let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    // A new instance's parameters default to the values of the rig it opens, so Mechanism is on for the first look's lens and the default rig.
+    #[test]
+    fn a_new_instance_has_the_iris_mechanism_on() {
+        let lenses = format!("{}/../../lenses", env!("CARGO_MANIFEST_DIR"));
+        for lens in [FIRST_LOOK_LENS, DEFAULT_RIG] {
+            let rig = std::fs::read_to_string(format!("{lenses}/{lens}")).unwrap();
+            assert_eq!(field_values_for("iris.mechanism.enabled", 1, &rig, ""), Some(vec!["true".to_string()]), "{lens}");
+        }
+        // A rig file without the field, as an earlier version or a user wrote it, has it off.
+        assert_eq!(field_values_for("iris.mechanism.enabled", 1, r#"{"iris":{"blades":6}}"#, ""), Some(vec!["false".to_string()]));
     }
 
     #[test]
@@ -1071,6 +1409,104 @@ mod tests {
         assert_eq!(MANUAL_INTENSITY, 200000.0);
         let manual: serde_json::Value = serde_json::from_str(MANUAL_EMITTER).unwrap();
         assert_eq!(manual["intensity"], 200000);
+    }
+
+    #[test]
+    fn a_pick_sets_focus_depth() {
+        use crate::render::Pick;
+        assert_eq!(focus_after_pick(Pick::Depth(2500.0)), Some(2500.0));
+        assert_eq!(focus_after_pick(Pick::Depth(f64::INFINITY)), Some(FOCUS_INFINITY_MM));
+        assert_eq!(focus_after_pick(Pick::Depth(0.0)), Some(1e-6));
+        // No depth leaves Focus from and Focus depth (mm).
+        assert_eq!(focus_after_pick(Pick::NoLayer), None);
+        assert_eq!(focus_after_pick(Pick::Uncovered), None);
+        assert_eq!(FOCUS_FROM_LABELS, ["Rig", "Distance", "Depth"]);
+        assert_eq!(short_warning(PICK_NO_LAYER), "Focus point needs depth");
+        assert_eq!(short_warning(PICK_UNCOVERED), "No depth at Focus point");
+    }
+
+    // The labels of the groups setup defines apart from the rig sections' groups.
+    const GROUP_LABELS: [&str; 18] = [
+        "Warnings", "Lensed", "Lens", "Look", "Sources", "Layers", "DoF", "Focus", "Depth", "Source settings", "Input", "3D scene", "Tracking", "Barrel and hood", "Flare",
+        "Contamination", "Sensor", "Flicker",
+    ];
+
+    #[test]
+    fn every_rig_section_has_a_place_and_every_group_its_own_label() {
+        // Each section of the table goes in a top level group, or is the Lensed tab's, whose fields sit in Lensed > Lens.
+        for s in RIG_SECTIONS {
+            match section_tab(s) {
+                None => assert_eq!(s.tab, "Lensed"),
+                Some(t) => assert!(!t.0.is_empty(), "the tab {} of {} has no group", s.tab, s.name),
+            }
+        }
+        assert_eq!(RIG_SECTIONS.iter().filter(|s| section_tab(s) == Some(TAB_BARREL)).count(), 5);
+        assert_eq!(RIG_SECTIONS.iter().filter(|s| section_tab(s) == Some(TAB_DOF)).count(), 2);
+        assert_eq!(RIG_FIELDS.iter().filter(|f| section_tab(&RIG_SECTIONS[f.section]) == Some(TAB_BARREL)).count(), 29);
+        let mut labels: Vec<String> = GROUP_LABELS.iter().map(|s| s.to_string()).collect();
+        // The Focus section's field sits in DoF > Focus, a group of setup's own.
+        for s in RIG_SECTIONS.iter().filter(|s| section_tab(s).is_some() && !(s.tab == "Flare" && s.label == "Focus")) {
+            if s.tab == "Contamination" {
+                labels.extend(CONTAMINATION_PARTS.iter().map(|p| p.2.to_string()));
+            } else {
+                labels.push(section_label(s));
+            }
+        }
+        let mut sorted = labels.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), labels.len(), "{labels:?}");
+        assert!(labels.iter().all(|l| l.len() <= NAME_MAX));
+    }
+
+    #[test]
+    fn the_plugin_leaves_the_keyframes_of_the_f_number_and_zoom() {
+        // Without keyframes every field follows the rig state, as before.
+        assert!(!keeps_keys(FNUMBER_PATH, false));
+        // With keyframes the f-number and the zoom are left to them by every sync and edit.
+        assert!(keeps_keys(FNUMBER_PATH, true));
+        assert!(keeps_keys(ZOOM_PATH, true));
+        assert!(!keeps_keys("lens.barrel.gain", true));
+        assert!(ANIMATED_FIELDS.iter().all(|p| RIG_FIELDS.iter().any(|f| f.path == *p && f.kind == b'f')));
+    }
+
+    #[test]
+    fn a_rig_override_outlives_a_lens_change() {
+        // An f-number written into the rig overrides on one lens is the f-number of the next lens too: a sync of a keyed f-number after a Lens change would key that override, not the new lens's own.
+        let mut doc = dgauss();
+        doc.overrides = merge_overrides(&doc.rig_text(), "", &patch_of(FNUMBER_PATH, "16")).unwrap();
+        let other = RigDoc { rig: doc.rig.replace("dgauss.50mm.json", "biogon-1951.21mm.json"), overrides: doc.overrides.clone(), ..Default::default() };
+        assert_eq!(values_of(&other.rig_text(), &other.overrides, &[FNUMBER_PATH]).unwrap(), vec!["16"]);
+        assert_ne!(values_of(&other.rig_text(), "", &[FNUMBER_PATH]).unwrap(), vec!["16"]);
+        assert_eq!(values_of(&doc.rig_text(), &doc.overrides, &[FNUMBER_PATH]).unwrap(), vec!["16"]);
+    }
+
+    #[test]
+    fn contamination_splits_by_element() {
+        assert_eq!(contamination_part("contamination.gain"), 0);
+        assert_eq!(contamination_part("contamination.front.dust.level"), 1);
+        assert_eq!(contamination_part("contamination.rear.haze.index"), 2);
+        assert_eq!(contamination_part("contamination.pane.distanceMm"), 3);
+        assert_eq!(contamination_part("contamination.inner.surface"), 4);
+        let counts: Vec<usize> = (0..CONTAMINATION_PARTS.len())
+            .map(|p| RIG_FIELDS.iter().filter(|f| RIG_SECTIONS[f.section].tab == "Contamination" && contamination_part(f.path) == p).count())
+            .collect();
+        assert_eq!(counts.iter().sum::<usize>(), 99);
+        assert!(counts.iter().all(|&n| n > 0), "{counts:?}");
+    }
+
+    #[test]
+    fn controls_that_do_not_apply_are_grayed_out() {
+        let off = |rules: Vec<(Pk, bool)>| rules.into_iter().filter(|(_, on)| !on).map(|(k, _)| k).collect::<Vec<Pk>>();
+        assert_eq!(off(enable_rules(FOCUS_RIG, true, true, SOURCES_PLATE)), vec![P_FOCUS_DISTANCE, P_FOCUS_DEPTH]);
+        assert_eq!(off(enable_rules(FOCUS_DISTANCE, true, true, SOURCES_PLATE_3D)), vec![RIG_FOCUS, P_FOCUS_DEPTH]);
+        assert_eq!(off(enable_rules(FOCUS_DEPTH, false, true, SOURCES_PLATE)), vec![RIG_FOCUS, P_FOCUS_DISTANCE, P_FLARE_TINT_COLOR]);
+        assert_eq!(off(enable_rules(FOCUS_DEPTH, true, false, SOURCES_MANUAL)).len(), 8);
+        assert_eq!(
+            off(enable_rules(FOCUS_RIG, true, true, SOURCES_3D)),
+            vec![P_FOCUS_DISTANCE, P_FOCUS_DEPTH, P_THRESHOLD, P_SOURCE_GAIN, P_TRACK]
+        );
+        assert!(RIG_FIELDS.iter().any(|f| f.name == RIG_FOCUS.0));
     }
 
     #[test]
@@ -1091,5 +1527,100 @@ mod tests {
         assert_eq!(values, vec!["true", "true", "true"]);
         switch_row(&mut doc, "noise", false);
         assert!(!row_on(&doc, "noise"));
+    }
+
+    fn mechanism(doc: &RigDoc) -> String {
+        values_of(&doc.rig_text(), &doc.overrides, &[MECHANISM_PATH]).unwrap().remove(0)
+    }
+
+    fn own_mechanism(doc: &RigDoc) -> String {
+        values_of("", &doc.overrides, &[MECHANISM_PATH]).unwrap().remove(0)
+    }
+
+    // A rig state saved before 0.1.2: no Mechanism state, its rows converted, and an override of the user's.
+    fn saved(overrides: &str) -> RigDoc {
+        RigDoc { overrides: overrides.to_string(), rows: ROWS_VERSION, ..dgauss() }
+    }
+
+    // A new instance's Mechanism follows the lens file, which has it on, and a sync later changes nothing.
+    #[test]
+    fn a_new_instance_lets_the_mechanism_follow_the_lens() {
+        let mut doc = dgauss();
+        first_look(&mut doc);
+        assert_eq!(doc.mechanism, MECHANISM_FOLLOWS);
+        assert_eq!(mechanism(&doc), "true");
+        let before = doc.clone();
+        assert!(!keep_mechanism(&mut doc));
+        assert_eq!(doc, before);
+    }
+
+    // A project saved before 0.1.2 renders with Mechanism off through a rig override, keeps the user's overrides, and stays so when it is set again.
+    #[test]
+    fn a_saved_project_keeps_the_mechanism_off() {
+        let mut doc = saved(r#"{"iris":{"fNumber":4}}"#);
+        assert_eq!(mechanism(&doc), "true");
+        assert!(keep_mechanism(&mut doc));
+        assert_eq!(doc.mechanism, MECHANISM_KEPT_OFF);
+        assert_eq!(mechanism(&doc), "false");
+        assert_eq!(values_of(&doc.rig_text(), &doc.overrides, &[FNUMBER_PATH]).unwrap(), vec!["4"]);
+        let kept = doc.clone();
+        assert!(!keep_mechanism(&mut doc));
+        assert_eq!(doc, kept);
+    }
+
+    // A saved project that switched Mechanism on, or whose rig file has it off, follows the rig file with no override written.
+    #[test]
+    fn a_saved_project_with_the_mechanism_on_or_a_rig_without_it_follows_it() {
+        let mut on = saved(r#"{"iris":{"mechanism":{"enabled":true}}}"#);
+        assert!(keep_mechanism(&mut on));
+        assert_eq!((on.mechanism, mechanism(&on).as_str()), (MECHANISM_FOLLOWS, "true"));
+        assert_eq!(on.overrides, r#"{"iris":{"mechanism":{"enabled":true}}}"#);
+        let dir = std::env::temp_dir().join(format!("lensed-ae-mechanism-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut rig: serde_json::Value = serde_json::from_str(&dgauss().rig_text()).unwrap();
+        rig["iris"].as_object_mut().unwrap().remove("mechanism");
+        let path = dir.join("app_rig.json");
+        std::fs::write(&path, rig.to_string()).unwrap();
+        let mut without = RigDoc { rig: path.to_string_lossy().replace('\\', "/"), rows: ROWS_VERSION, ..Default::default() };
+        assert!(keep_mechanism(&mut without));
+        assert_eq!((without.mechanism, mechanism(&without).as_str(), without.overrides.as_str()), (MECHANISM_FOLLOWS, "false", ""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A saved project whose rig file does not read is decided once it reads.
+    #[test]
+    fn a_saved_project_whose_rig_file_is_missing_decides_later() {
+        let mut doc = RigDoc { rig: format!("{}/missing-lens.json", env!("CARGO_MANIFEST_DIR")).replace('\\', "/"), ..Default::default() };
+        assert!(!keep_mechanism(&mut doc));
+        assert_eq!((doc.mechanism, doc.overrides.as_str()), (MECHANISM_UNSET, ""));
+    }
+
+    // Another lens chosen, Reset to lens, and Mechanism switched on by hand let it follow the lens file; the same lens changes nothing.
+    #[test]
+    fn a_lens_chosen_reset_or_mechanism_on_lets_the_mechanism_follow_the_lens() {
+        let other = entry("summicron-1976.50mm.json").path;
+        let mut doc = saved(r#"{"iris":{"fNumber":4}}"#);
+        keep_mechanism(&mut doc);
+        let same = doc.rig.clone();
+        set_rig(&mut doc, same);
+        assert_eq!((doc.mechanism, mechanism(&doc).as_str()), (MECHANISM_KEPT_OFF, "false"));
+        set_rig(&mut doc, other);
+        assert_eq!((doc.mechanism, mechanism(&doc).as_str(), own_mechanism(&doc).as_str()), (MECHANISM_FOLLOWS, "true", "false"));
+        assert_eq!(values_of(&doc.rig_text(), &doc.overrides, &[FNUMBER_PATH]).unwrap(), vec!["4"]);
+
+        let mut reset = saved(r#"{"iris":{"fNumber":4}}"#);
+        keep_mechanism(&mut reset);
+        reset_to_lens(&mut reset);
+        assert_eq!((reset.mechanism, mechanism(&reset).as_str(), reset.overrides.as_str()), (MECHANISM_FOLLOWS, "true", ""));
+
+        // Mechanism set on by hand: the override is removed before the edit, which then has nothing to write.
+        let mut by_hand = saved("");
+        keep_mechanism(&mut by_hand);
+        follow_mechanism(&mut by_hand);
+        assert_eq!((by_hand.mechanism, mechanism(&by_hand).as_str()), (MECHANISM_FOLLOWS, "true"));
+        // Switched off by hand again, it is the user's override, which a lens chosen keeps.
+        by_hand.overrides = merge_overrides(&by_hand.rig_text(), &by_hand.overrides, &patch_of(MECHANISM_PATH, "false")).unwrap();
+        set_rig(&mut by_hand, entry("summicron-1976.50mm.json").path);
+        assert_eq!(mechanism(&by_hand), "false");
     }
 }

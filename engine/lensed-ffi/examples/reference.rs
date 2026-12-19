@@ -66,12 +66,14 @@ fn main() {
             std::fs::write(dir.join("discs.raw"), raw).unwrap();
             // The rig as the plugin sets it: the sensor at the frame's size and the threshold parameter in sources.threshold.
             let mut rig: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&rig_path).unwrap()).unwrap();
+            // The plugin sets the sensor size from the frame and the rig's own frame (frame_sensor_size), the plate desqueezed as a source clip of pixel aspect 1 gives on Auto.
+            let parsed = lensed_core::Rig::from_value(&rig).unwrap();
+            let [sensor_width, sensor_height] = lensed_core::sensor::frame_sensor_size(&parsed, width as f64, height as f64, true);
             rig["sensor"]["cols"] = width.into();
             rig["sensor"]["rows"] = height.into();
+            rig["sensor"]["width"] = sensor_width.into();
+            rig["sensor"]["height"] = sensor_height.into();
             rig["sources"]["threshold"] = threshold.into();
-            // The plugin sets the sensor height from the frame (frame_sensor_height), the plate desqueezed as a source clip of pixel aspect 1 gives on Auto.
-            let parsed = lensed_core::Rig::from_value(&rig).unwrap();
-            rig["sensor"]["height"] = lensed_core::sensor::frame_sensor_height(&parsed, width as f64, height as f64, true).into();
             let scene = serde_json::json!({
                 "lensed": 1,
                 "kind": "scene",

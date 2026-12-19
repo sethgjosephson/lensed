@@ -8,7 +8,7 @@ import { rigAtFrame, animatedValues, isAnimated } from '../../core/animation.js'
 import { defaultScene, normalizeScene, validateScene } from '../../core/scene.js';
 import { surfacesFromPbrt, surfacesFromZemaxText, decodeZemaxBytes } from '../../core/prescription.js';
 import { enumerateGhosts } from '../../core/ghosts.js';
-import { paraxialTrace, plateSensorHeight, frameSensorHeight, rigCameraSensorWidth } from '../../core/sensor.js';
+import { paraxialTrace, plateSensorHeight, frameSensorSize, rigCameraSensorWidth } from '../../core/sensor.js';
 import { wavelengthSamples, conversionMatrix } from '../../core/color.js';
 
 import { createLensView } from './panes/lensView.js';
@@ -17,7 +17,8 @@ import { createRigPanel } from './panes/rigPanel.js';
 import { createSourcesPane } from './panes/sourcesPane.js';
 import { createQuickbar } from './panes/quickbar.js';
 import { createFocusPicker } from './panes/focusPick.js';
-import { hostSourceKind, hostRigMode, hostReadsPlate, hostReadsScene } from './panes/hostSources.js';
+import { hostSourceKind, hostRigMode, hostReadsPlate, hostReadsScene, hostSourcesEditable, HOST_SOURCES } from './panes/hostSources.js';
+import { SOURCE_CHOICE_LABELS } from './panes/sourceChoice.js';
 import { createLibrary, requiredTypes } from './panes/library.js';
 import { keepSwitches, firstLook } from './switches.js';
 import { FIRST_LOOK } from '../../core/switches.js';
@@ -110,6 +111,7 @@ export const app = {
     const before = JSON.stringify(app.doc);
     const wasValid = schemaErrors(app.doc).length === 0;
     fn(app.doc);
+    keepTypedSize(JSON.parse(before), app.doc);
     followPlateWidth(JSON.parse(before), app.doc);
     const errors = wasValid ? schemaErrors(app.doc) : [];
     if (errors.length) {
@@ -170,8 +172,9 @@ export const app = {
     notify('scene');
   },
 
-  // A plate sets the frame: sensor.cols and sensor.rows follow its resolution, and sensor.height follows sensor.width through frameSensorHeight (core/sensor.js).
+  // A plate sets the frame: sensor.cols and sensor.rows follow its resolution, and the sensor size follows through frameSensorSize (core/sensor.js).
   // Pixels are square on the sensor for a squeezed plate or no plate, and 1 / squeeze as wide as tall for a desqueezed one (sources.plateSqueeze), so the render lands in the plate's own pixels.
+  // With sensor.turn a portrait plate turns the sensor of a spherical lens: its long side runs along the plate's long side (docs/schema/sensor.md, Frame).
   // Lens loads keep cols and rows (loadLensFromRigText), and a rig opened over a plate takes its cols and rows (keepPlateFrame), so a lens never changes the frame of a loaded plate.
   setPlate(plate) {
     app.plate = plate;
@@ -179,13 +182,15 @@ export const app = {
     const hgt = plate && plate.height;
     const s = app.doc && app.doc.sensor;
     if (Number.isInteger(w) && Number.isInteger(hgt) && w > 0 && hgt > 0 && s) {
-      const height = frameHeight(app.doc, w, hgt, true);
-      if (s.cols !== w || s.rows !== hgt || Math.abs(s.height - height) > 1e-9 * height) {
-        app.edit((d) => {
+      const [width, height] = frameSize(app.doc, w, hgt, true);
+      if (s.cols !== w || s.rows !== hgt || Math.abs(s.width - width) > 1e-9 * width || Math.abs(s.height - height) > 1e-9 * height || s.turn !== frameTurn(s)) {
+        framing(() => app.edit((d) => {
           d.sensor.cols = w;
           d.sensor.rows = hgt;
+          d.sensor.width = width;
           d.sensor.height = height;
-        }, 'sensor.cols, sensor.rows (plate)');
+          d.sensor.turn = frameTurn(d.sensor);
+        }, 'sensor.cols, sensor.rows (plate)'));
       }
     } else if (!plate) {
       syncPlateHeight();
@@ -387,32 +392,62 @@ function derive() {
   updateChrome();
 }
 
-// Sensor height for a document's frame of cols by rows pixels (frameSensorHeight in core/sensor.js): the lens's nominal squeeze applies when a plate is loaded and sources.plateSqueeze is "desqueezed".
-// A document that does not normalize gets square pixels.
-function frameHeight(doc, cols, rows, hasPlate) {
+// Sensor width and height for a document's frame of cols by rows pixels (frameSensorSize in core/sensor.js): the lens's nominal squeeze applies when a plate is loaded and sources.plateSqueeze is "desqueezed", and with sensor.turn a portrait frame turns the sensor of a spherical lens.
+// A document that does not normalize keeps its width and gets square pixels.
+function frameSize(doc, cols, rows, hasPlate) {
   try {
-    return frameSensorHeight(normalizeRig(doc), cols, rows, hasPlate);
+    return frameSensorSize(normalizeRig(doc), cols, rows, hasPlate);
   } catch {
-    return plateSensorHeight(doc.sensor.width, cols, rows, 1, false);
+    return [doc.sensor.width, plateSensorHeight(doc.sensor.width, cols, rows, 1, false)];
   }
 }
 
-// Sets sensor.height from the current frame, plate, lens, and sources.plateSqueeze, as setPlate does; the sources pane calls it as app.syncPlateHeight after a plateSqueeze edit.
+// sensor.turn as the app writes it with a frame's size: false stays false, and absent is written true, so a sensor turned on a portrait frame turns back on a landscape one (docs/schema/sensor.md, Frame).
+function frameTurn(sensor) {
+  return sensor.turn !== false;
+}
+
+// True while the app sets the sensor size from the frame (setPlate, syncPlateHeight), so keepTypedSize leaves sensor.turn as it is.
+let settingFrame = false;
+function framing(fn) {
+  settingFrame = true;
+  try {
+    return fn();
+  } finally {
+    settingFrame = false;
+  }
+}
+
+// A sensor width or height an edit sets, other than the frame's own, is kept as set: sensor.turn goes false unless the edit sets it too (docs/schema/sensor.md, Frame).
+function keepTypedSize(prev, doc) {
+  const a = prev && prev.sensor;
+  const b = doc && doc.sensor;
+  if (settingFrame || !a || !b || b.turn === false || a.turn !== b.turn) return;
+  if (a.width !== b.width || a.height !== b.height) b.turn = false;
+}
+
+// Sets the sensor size from the current frame, plate, lens, and sources.plateSqueeze, as setPlate does; the sources pane calls it as app.syncPlateHeight after a plateSqueeze edit.
 function syncPlateHeight() {
   const d = app.doc;
   if (!d) return;
-  const height = frameHeight(d, d.sensor.cols, d.sensor.rows, !!app.plate);
-  if (Math.abs(d.sensor.height - height) > 1e-9 * height) app.edit((doc) => { doc.sensor.height = height; }, 'sensor.height (plate squeeze)');
+  const [width, height] = frameSize(d, d.sensor.cols, d.sensor.rows, !!app.plate);
+  if (Math.abs(d.sensor.width - width) > 1e-9 * width || Math.abs(d.sensor.height - height) > 1e-9 * height || d.sensor.turn !== frameTurn(d.sensor)) {
+    framing(() => app.edit((doc) => {
+      doc.sensor.width = width;
+      doc.sensor.height = height;
+      doc.sensor.turn = frameTurn(doc.sensor);
+    }, 'sensor.height (plate squeeze)'));
+  }
 }
 app.syncPlateHeight = syncPlateHeight;
 
-// Sets sensor.height from the frame when an edit changes sensor.width under a loaded plate and leaves the height as it was.
+// Sets sensor.height from the frame when an edit changes sensor.width under a loaded plate and leaves the height as it was; the width is kept as set (keepTypedSize).
 function followPlateWidth(prev, doc) {
   const a = prev && prev.sensor;
   const b = doc && doc.sensor;
   if (!app.plate || !a || !b || a.width === b.width || a.height !== b.height) return;
   if (!(b.width > 0)) return;
-  b.height = frameHeight(doc, b.cols, b.rows, true);
+  b.height = frameSize(doc, b.cols, b.rows, true)[1];
 }
 
 // Builds an editable document from any rig input.
@@ -488,19 +523,22 @@ function loadRigText(name, text, file = null) {
   }
 }
 
-// A loaded plate sets the frame, so a rig opened over it takes the plate's cols and rows, and the sensor height follows them as in setPlate.
+// A loaded plate sets the frame, so a rig opened over it takes the plate's cols and rows, and the sensor size follows them as in setPlate, from the rig's own frame.
 function keepPlateFrame(doc) {
   const w = app.plate?.width;
   const hgt = app.plate?.height;
   if (!Number.isInteger(w) || !Number.isInteger(hgt) || w <= 0 || hgt <= 0) return;
+  const [width, height] = frameSize(doc, w, hgt, true);
   doc.sensor.cols = w;
   doc.sensor.rows = hgt;
-  doc.sensor.height = frameHeight(doc, w, hgt, true);
+  doc.sensor.width = width;
+  doc.sensor.height = height;
+  doc.sensor.turn = frameTurn(doc.sensor);
 }
 
 // Loads the lens of a library rig into the current document: name, meta, lens, iris, and the sensor format and focus come from the file.
 // Everything else stays as the user set it: exposure, wavelengths, ghost grid and culling, the barrel and the hood, every section switch (switches.js), starburst, glare, bloom, halation, sources, and the displayed cols and rows.
-// The sensor width comes from the file and the height follows the current cols and rows, so pixels stay square and the frame keeps its resolution.
+// The sensor comes from the file, the lens's own physical sensor on the file's frame, and is set to the current cols and rows as a plate sets it (frameSize), so pixels stay square, the frame keeps its resolution, and with sensor.turn a portrait frame turns it.
 // File > Open replaces the whole rig through loadRigText, which keeps the section switches when the file is a lens file.
 // `file` names the lens file in meta.file: its path from the repository root for a library lens, or the path or name of an opened file.
 function loadLensFromRigText(name, text, file = null) {
@@ -529,16 +567,27 @@ function loadLensFromRigText(name, text, file = null) {
   doc.meta = { ...(doc.meta || {}), file: file || name };
   const fileSensor = json.sensor || {};
   if (Number.isFinite(fileSensor.width) && fileSensor.width > 0) {
-    doc.sensor.width = fileSensor.width;
-    doc.sensor.height = frameHeight(doc, doc.sensor.cols, doc.sensor.rows, !!app.plate);
+    // The file's sensor on the file's own frame, its sensor.turn as written; a file that gives no height or frame is a level sensor of square pixels.
+    const own = {
+      width: fileSensor.width,
+      height: Number.isFinite(fileSensor.height) && fileSensor.height > 0 ? fileSensor.height : fileSensor.width,
+      cols: Number.isInteger(fileSensor.cols) && fileSensor.cols > 0 ? fileSensor.cols : 1,
+      rows: Number.isInteger(fileSensor.rows) && fileSensor.rows > 0 ? fileSensor.rows : 1,
+      turn: typeof fileSensor.turn === 'boolean' ? fileSensor.turn : undefined,
+    };
+    const { cols, rows } = doc.sensor;
+    [doc.sensor.width, doc.sensor.height] = frameSize({ ...doc, sensor: { ...doc.sensor, ...own } }, cols, rows, !!app.plate);
+    doc.sensor.turn = frameTurn(own);
   }
   doc.sensor.z = fileSensor.z !== undefined ? fileSensor.z : 'auto';
   // A 3D camera in use sizes the sensor for the new lens, as choosing the lens fit does (app.cameraSensor in the sources pane).
   try {
     const sensor = app.cameraSensor?.(normalizeRig(doc));
     if (sensor?.width > 0) {
+      // The camera's width is its horizontal one, so the sensor does not turn.
+      doc.sensor.turn = false;
       doc.sensor.width = sensor.width;
-      doc.sensor.height = sensor.height > 0 ? sensor.height : frameHeight(doc, doc.sensor.cols, doc.sensor.rows, !!app.plate);
+      doc.sensor.height = sensor.height > 0 ? sensor.height : frameSize(doc, doc.sensor.cols, doc.sensor.rows, !!app.plate)[1];
     }
   } catch {
     // A lens that does not normalize keeps the file's sensor; the error shows below.
@@ -1448,12 +1497,15 @@ async function openLink() {
     const aperture = hostReadsScene(kind) ? link.sceneLights?.camera?.horizontalApertureMm : null;
     if (aperture > 0 && json.rig && typeof json.rig === 'object' && typeof json.rig.path !== 'string') {
       const normalized = normalizeRig(json.rig);
-      json.rig.sensor = { ...json.rig.sensor, width: rigCameraSensorWidth(normalized, aperture, link.sceneLights?.camera?.focalLengthMm || 0) };
+      json.rig.sensor = { ...json.rig.sensor, width: rigCameraSensorWidth(normalized, aperture, link.sceneLights?.camera?.focalLengthMm || 0), turn: false };
     }
-    app.link = { path, host, node: link.node || '', sources: kind };
+    // The pixel aspect of the host's input format (link.pixelAspect), which the viewport's desqueeze follows for the link's plate.
+    // The link's scene lights are kept whatever the choice, so a Sources choice changed in the window (setHostSources) can read the 3D scene the node sent.
+    app.link = { path, host, node: link.node || '', sources: kind, pixelAspect: Number(link.pixelAspect) > 0 ? Number(link.pixelAspect) : null, sceneLights: link.sceneLights || null };
     // A tracked plate node sends the sources its tracker carries off the plate at the linked frame (link.carried), which the plate alone cannot show.
     const carried = hostReadsPlate(kind) && Array.isArray(link.carried) ? link.carried.filter((e) => e && Array.isArray(e.dir) && Array.isArray(e.radiance)) : [];
-    app.sources?.setHost({ kind, host, node: link.node || '', sceneLights: hostReadsScene(kind) ? link.sceneLights || null : null, carried });
+    app.link.carried = carried;
+    app.sources?.setHost({ kind, host, node: link.node || '', sceneLights: app.link.sceneLights, carried });
     // A scene that does not load leaves its error in the status line, and the link is not offered, so Accept cannot send back a scene the host never gave.
     if (!(await loadSceneDoc(link.node || 'link', json))) {
       app.link = null;
@@ -1473,7 +1525,7 @@ async function openLink() {
     app.link.base = { lens: lensKey(app.doc), ghostScale: app.doc.render.ghostScale };
     const node = link.node || 'the node';
     label.replaceChildren('Editing ', h('b', null, node), ` in ${host}`);
-    acceptBtn.title = `Applies the lens and look to ${node} in ${host} and closes: the rig, exposure, threshold, ghost resolution, layer switches, and layer gains`;
+    acceptBtn.title = `Applies the lens and look to ${node} in ${host} and closes: the rig, exposure, threshold, ghost resolution, ${hostSourcesEditable(host) ? 'layer switches, layer gains, and the Sources choice' : 'layer switches, and layer gains'}`;
     cancelBtn.title = `Closes without changing ${node}`;
     for (const el of [label, acceptBtn, cancelBtn]) el.classList.remove('hidden');
     acceptBtn.addEventListener('click', () => answerLink('accept'));
@@ -1485,12 +1537,29 @@ async function openLink() {
   }
 }
 
-// The rig without the fields a host drives with its own controls (exposure, threshold, ghost resolution), so a host can tell whether the lens itself was edited.
+// Changes a host window's Sources choice (the Sources dropdowns of the Quick tab and the host block): the rig's sources.mode follows it (hostRigMode), the sources pane shows and emits it, and Accept sends it back as link.sources.
+// Only a host that reads the choice back (hostSourcesEditable, Nuke) offers it.
+app.setHostSources = (kind) => {
+  if (!app.link || !hostSourcesEditable(app.link.host) || !HOST_SOURCES.includes(kind) || kind === app.link.sources) return;
+  app.link.sources = kind;
+  const mode = hostRigMode(kind);
+  if (mode && app.doc.sources.mode !== mode) app.edit((d) => { d.sources.mode = mode; }, 'sources.mode');
+  app.sources?.setHost({ kind, host: app.link.host, node: app.link.node, sceneLights: app.link.sceneLights, carried: hostReadsPlate(kind) ? app.link.carried || [] : [] });
+  // The node emits its manual source on Manual whatever its Add manual source switch, so the window switches it on.
+  if (kind === 'manual' && !app.sources?.manual?.on) app.sources?.setManual?.({ on: true });
+  if (hostReadsPlate(kind)) app.sources?.scheduleExtract?.();
+  if (hostReadsScene(kind)) app.sources?.requestHostUsd?.();
+  app.quickbar?.refresh?.();
+  status(`Sources: ${SOURCE_CHOICE_LABELS[kind]}; Accept sets it on ${app.link.node || 'the node'}`);
+};
+
+// The rig without the fields a host drives with its own controls (exposure, threshold, ghost resolution, and the sources.mode of its Sources choice), so a host can tell whether the lens itself was edited.
 function lensKey(doc) {
   const rig = JSON.parse(JSON.stringify(doc));
   delete rig.render.exposure;
   delete rig.render.ghostScale;
   delete rig.sources.threshold;
+  delete rig.sources.mode;
   if (rig.sources.track) delete rig.sources.track.enabled;
   return JSON.stringify(rig);
 }
@@ -1514,6 +1583,8 @@ async function answerLink(action) {
       ghostScaleEdited: action === 'accept' && app.doc.render.ghostScale !== app.link.base?.ghostScale,
       lookOn: !(app.layers?.inputOnly() ?? false),
     };
+    // The Sources choice of the window, which a host that reads it back sets on its node.
+    if (action === 'accept' && hostSourcesEditable(app.link.host)) scene.link.sources = app.link.sources;
     // The manual source back in the host's pixels, on the plate the host sent.
     const mp = app.link.manualPx;
     const back = action === 'accept' && mp && mp.width > 0 ? app.sources?.manualPixels(mp.width, mp.height) : null;

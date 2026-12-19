@@ -261,6 +261,7 @@ Render dialog (`host/web/export/renderPanel.js`), which runs `runRender` in `hos
 - each of those fields shows in the app's rig as the node sent it, an automatic field included; with the iris mechanism on, the rotation and roundness are the ones the blades give;
 - every setting changed in the app and accepted shows on the Group; a row that can switch its section on is on only while the app's rig has the section on;
 - a sample of rig fields and link settings changed in the app (`app_driver.mjs edit:<patch file>`), automatic to a number and a number to automatic among them, shows on the Group's knobs after Accept;
+- the Sources choice picked in the Quick tab (`app_driver.mjs sources:<choice>`), Manual to Plate and Plate to Manual, sets the Group's Sources and Add manual source after Accept, and the manual source keeps its position, size, and brightness in the app and on the Group;
 - Cancel, and closing the window, leave every knob of the Group as it was, the rig field knobs included;
 - a second Open is refused.
 

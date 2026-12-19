@@ -1,21 +1,27 @@
-// Host block of the sources pane (panes/sourcesPane.js): the read only block a host window shows in place of the Input section, its light rows, and the request for the emitters of the host scene.
+// Host block of the sources pane (panes/sourcesPane.js): the block a host window shows in place of the Input section, its light rows, and the request for the emitters of the host scene.
 
 import { h, fmt, select } from '../ui/dom.js';
 import { scrub } from '../ui/scrub.js';
 import { group, props } from '../ui/layout.js';
 import { sidecar } from '../io/sidecar.js';
-import { hostBlock, hostLightRows, hostUsdBody, hostUsdKey, usdSummary, skippedReasons, hostTitle, hostReadsScene } from './hostSources.js';
+import { hostBlock, hostLightRows, hostUsdBody, hostUsdKey, usdSummary, skippedReasons, hostTitle, hostReadsScene, hostSetOn, plateSqueezeLabel, HOST_SOURCE_OPTIONS, hostSourcesEditable } from './hostSources.js';
+import { SOURCE_CHOICE_LABELS } from './sourceChoice.js';
 
 // Adds the host block to pane, the object the modules of the sources pane share.
 export function installHostBlock(pane, app) {
   Object.assign(pane, { setHost, syncHost, requestHostUsd });
 
-  // Host block: in a host window it takes the place of the Input section and shows the node's Sources choice read only (setHost below).
+  // Host block: in a host window it takes the place of the Input section and shows the node's Sources and Plate choices (setHost below), under a line that says which are set on the node or the effect.
+  // From Nuke the Sources choice is a dropdown that changes the window's choice (app.setHostSources) and goes back to the node on Accept; from another host it is read only.
   // For a 3D scene it lists the scene's lights with an on switch and a gain each (sources.usd.lights) and the dome switch (sources.usd.includeDome).
   const hostGroup = group('src.host', 'From the host');
   hostGroup.el.classList.add('hidden');
   const hostTitleEl = hostGroup.el.querySelector('.ghead > span:not(.count)');
+  const hostSetOnText = h('div', { class: 'row dim', style: { whiteSpace: 'normal' } });
   const hostSourceText = h('span', { class: 'readout' });
+  const hostSourceSel = select(HOST_SOURCE_OPTIONS, 'plate', (v) => app.setHostSources?.(v), { doc: 'src.host.sources' });
+  const hostSourceCell = h('div', { class: 'row', style: { minWidth: '0' } }, hostSourceText, hostSourceSel);
+  const hostPlateText = h('span', { class: 'readout' });
   const hostDetailLabel = h('label', null, 'input');
   const hostDetailText = h('span', { class: 'readout', style: { whiteSpace: 'normal' } });
   const hostCameraText = h('span', { class: 'readout', style: { overflow: 'hidden', textOverflow: 'ellipsis' } });
@@ -28,7 +34,8 @@ export function installHostBlock(pane, app) {
   const hostCameraLabel = h('label', { doc: 'src.host.camera' }, 'camera');
   const hostDomeLabel = h('label', { doc: 'sources.usd.includeDome' }, 'dome');
   const hostInfo = props([
-    h('label', { doc: 'src.host.sources' }, 'sources'), hostSourceText,
+    h('label', { doc: 'src.host.sources' }, 'sources'), hostSourceCell,
+    h('label', { doc: 'src.host.plate' }, 'plate'), hostPlateText,
     hostDetailLabel, hostDetailText,
     hostCameraLabel, hostCameraText,
     hostFitLabel, hostFitSel,
@@ -38,7 +45,7 @@ export function installHostBlock(pane, app) {
   const hostLightsRow = h('div', { class: 'row', style: { maxHeight: '200px', overflowY: 'auto', alignItems: 'flex-start' } }, hostLightsBox);
   const hostSummary = h('div', { class: 'row dim', style: { whiteSpace: 'normal' } });
   const hostLightRowsBox = h('div', { class: 'sources-rows' }, hostLightsRow, hostSummary);
-  hostGroup.body.append(hostInfo, hostLightRowsBox);
+  hostGroup.body.append(hostSetOnText, hostInfo, hostLightRowsBox);
   // The host window's link ({kind, host, node, sceneLights}) and its Sources choice, null in the standalone app.
   pane.host = null;
   pane.hostKind = null;
@@ -72,7 +79,12 @@ export function installHostBlock(pane, app) {
     hostSummary.textContent = '';
     if (pane.host) {
       hostTitleEl.textContent = hostTitle(pane.host.host, pane.host.node);
-      hostSourceText.textContent = { plate: 'Plate', '3d': '3D scene', manual: 'Manual', plate3d: 'Plate + 3D scene' }[pane.hostKind];
+      hostSetOnText.textContent = hostSetOn(pane.host.host);
+      const editable = hostSourcesEditable(pane.host.host);
+      hostSourceText.textContent = SOURCE_CHOICE_LABELS[pane.hostKind];
+      hostSourceText.classList.toggle('hidden', editable);
+      hostSourceSel.classList.toggle('hidden', !editable);
+      hostSourceSel.value = pane.hostKind;
       for (const el of [hostCameraLabel, hostCameraText, hostFitLabel, hostFitSel, hostDomeLabel, hostDome, hostLightRowsBox]) el.classList.toggle('hidden', !block.lights);
       if (block.lights) {
         hostCameraText.textContent = pane.host.sceneLights?.camera?.path || 'none';
@@ -85,13 +97,13 @@ export function installHostBlock(pane, app) {
     pane.emitTest();
   }
 
-  // The host block's input line and the controls that follow the rig.
+  // The host block's plate row, input line, and the controls that follow the rig.
   function syncHost() {
     if (!pane.host) return;
+    hostPlateText.textContent = plateSqueezeLabel(app.rig?.sources?.plateSqueeze);
     if (pane.hostKind === 'plate') {
-      hostDetailLabel.textContent = 'plate';
-      const squeeze = app.rig?.sources?.plateSqueeze === 'squeezed' ? 'squeezed anamorphic' : 'spherical or desqueezed';
-      hostDetailText.textContent = app.plate ? `the node's input, ${app.plate.width} x ${app.plate.height}, ${squeeze}` : "the node's input, not read";
+      hostDetailLabel.textContent = 'input';
+      hostDetailText.textContent = app.plate ? `the node's input, ${app.plate.width} x ${app.plate.height}` : "the node's input, not read";
     } else if (hostReadsScene(pane.hostKind)) {
       const lights = pane.host.sceneLights?.lights?.length ?? 0;
       const time = pane.host.sceneLights?.timeCode;

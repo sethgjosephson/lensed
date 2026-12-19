@@ -342,6 +342,13 @@ LOAD_SETTLE_MS = 1500
 _DEFERRED = [0]
 # Above 0 while _sync_layers sets switches, so the knobChanged those sets raise do nothing.
 _SYNCING = [0]
+# Above 0 while _sync_lens_choice sets the Lens dropdown's entries and value, so the knobChanged those sets raise choose no lens.
+_LISTING = [0]
+
+# The inner node's hidden Mechanism state (OpenFX mechanismState): 0 on a node saved before 0.1.2, 1 when Mechanism follows the rig file, 2 when a rig override keeps it off.
+MECHANISM_STATE = "mechanismState"
+MECHANISM_UNSET, MECHANISM_FOLLOWS, MECHANISM_KEPT_OFF = 0, 1, 2
+MECHANISM_PATH = "iris.mechanism.enabled"
 
 
 # ---- Lens library ----
@@ -579,8 +586,52 @@ def start_rig():
     return DEFAULT_RIG
 
 
+def _mechanism_state(group):
+    """The inner node's Mechanism state knob, or None for a plugin without it."""
+    inner = _inner(group)
+    return inner.knob(MECHANISM_STATE) if inner is not None else None
+
+
+def keep_mechanism(group):
+    """Sets Mechanism state once on a node saved before 0.1.2, which holds 0: a rig override keeps the iris mechanism off when its rig file has it on, else it follows the rig file.
+    A rig file that is not on this machine decides nothing yet."""
+    import lensed_rig
+    knob = _mechanism_state(group)
+    if knob is None or int(knob.value()) != MECHANISM_UNSET:
+        return
+    doc = lensed_rig.rig_document(group)
+    if not doc:
+        return
+    data = lensed_rig.overrides(group)
+    keep = lensed_rig.value(group, MECHANISM_PATH, doc, data) is True and lensed_rig._get(data, MECHANISM_PATH.split(".")) is None
+    if keep:
+        _set_path(data, MECHANISM_PATH, False)
+        _SYNCING[0] += 1
+        try:
+            lensed_rig.write_overrides(group, data)
+        finally:
+            _SYNCING[0] -= 1
+    knob.setValue(MECHANISM_KEPT_OFF if keep else MECHANISM_FOLLOWS)
+
+
+def follow_mechanism(group):
+    """Lets Mechanism follow the rig file from now on: removes the override keep_mechanism wrote and sets Mechanism state to 1."""
+    import lensed_rig
+    knob = _mechanism_state(group)
+    if knob is None or int(knob.value()) == MECHANISM_FOLLOWS:
+        return
+    if int(knob.value()) == MECHANISM_KEPT_OFF and lensed_rig.is_overridden(group, MECHANISM_PATH):
+        _SYNCING[0] += 1
+        try:
+            lensed_rig.clear_value(group, MECHANISM_PATH)
+        finally:
+            _SYNCING[0] -= 1
+    knob.setValue(MECHANISM_FOLLOWS)
+
+
 def set_rig(group, rel):
-    """Point the Group at a library rig (path relative to the lens library, or a pack or user reference)."""
+    """Point the Group at a library rig (path relative to the lens library, or a pack or user reference); Mechanism then follows its rig file."""
+    follow_mechanism(group)
     group["rig"].setValue(rel)
     group["rig_file"].setValue("")
     _apply_rig(group)
@@ -590,6 +641,7 @@ def set_rig_file(group, path):
     """Point the Group at a rig file, such as one the app sent; the rows keep their switches.
     Everything the rig file decides (the inner node's rig, the lens line, the rows) is set before the rig file itself, so when Undo and Redo replay these changes the knobChanged of the rig file finds nothing left to set: a set there would start a new undo step and drop the rest of the Redo."""
     path = path.replace("\\", "/")
+    follow_mechanism(group)
     _apply_rig(group, path=path, custom=True)
     group["rig_file"].setValue(path)
 
@@ -677,10 +729,15 @@ def _sync_lens_choice(group, custom):
         else:
             want = missing_label(_saved_name(group, rel))
             values.append(want)
-    if list(knob.values()) != values:
-        knob.setValues(values)
-    if knob.value() != want:
-        knob.setValue(want)
+    # New entries keep the dropdown's index, so its label can name another lens until the value is set below.
+    _LISTING[0] += 1
+    try:
+        if list(knob.values()) != values:
+            knob.setValues(values)
+        if knob.value() != want:
+            knob.setValue(want)
+    finally:
+        _LISTING[0] -= 1
 
 
 def _lens_chosen(group):
@@ -866,8 +923,10 @@ def knob_changed(group, knob):
     elif name == "manual_add":
         _show_sources(group)
     elif name == "lens_choice":
-        _lens_chosen(group)
-        follow_plate(group)
+        # The dropdown set by _sync_lens_choice is not a lens chosen.
+        if not _LISTING[0]:
+            _lens_chosen(group)
+            follow_plate(group)
     elif re.match(r"scene_light\d+(_gain)?$", name):
         _light_row_changed(group, name)
     elif name in ("condition_build", "condition_wear", "condition_seed"):
@@ -885,11 +944,16 @@ def knob_changed(group, knob):
         if path in FIT_PATHS and not _SYNCING[0] and group.knob("plate_fit") is not None and group["plate_fit"].value():
             group["plate_fit"].setValue(False)
         _rig_field_changed(group, name)
+        # Mechanism set by hand is the user's from now on.
+        if path == MECHANISM_PATH and not _SYNCING[0]:
+            follow_mechanism(group)
         # Depth of field switched on also writes its ROW_ON fields, Fill and Compensate vignetting.
         if path == ROW_SWITCHES["depthOfField"][0] and not _SYNCING[0] and knob.value():
             switch_row(group, "depthOfField", True)
         if path in (ZOOM_PATH, "sensor.focusDistanceMm", "depthOfField.plateOverscan"):
             follow_plate(group)
+        elif path == "iris.fNumber":
+            update_plate_info(group)
     elif name == "rig_barrel_preset":
         _barrel_preset_chosen(group)
     elif name in ("grain_preset", "noise_preset"):
@@ -1018,6 +1082,7 @@ def _settle(group):
     else:
         _update_plate_fallback(group)
     _ensure_focus_preview(group)
+    keep_mechanism(group)
     _apply_rig(group)
 
 
@@ -1046,5 +1111,5 @@ from lensed_nuke_condition import (  # noqa: E402,F401
 )
 from lensed_nuke_focus import (  # noqa: E402,F401
     PREVIEW_KNOBS, depth_to_mm, depth_slot, _wire_depth, _depth_layers_changed, focus_from_depth, _engine, pick_focus, focus_constants, _ensure_focus_preview, _make_focus_preview, _update_focus_preview,
-    plate_camera, lens_fov, update_plate_info, frame_focal, frame_sensor_height, recommended_focal, lens_format, coverage, apply_plate_fit, plate_fit_changed, follow_plate, FIT_PATHS,
+    plate_camera, lens_fov, update_plate_info, frame_focal, input_frame, frame_sensor_size, recommended_focal, lens_format, coverage, apply_plate_fit, plate_fit_changed, follow_plate, FIT_PATHS,
 )

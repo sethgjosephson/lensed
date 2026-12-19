@@ -145,7 +145,7 @@ All functions are pure. Vectors are `[x, y, z]` arrays or `Float64Array(3)`. A `
 - `focusZ(lens, distanceMm, lambdaNm)` returns the sensor z that focuses an object at `distanceMm`, in the y z section.
 - `bestFocusZ(lens, distanceMm, lambdaNm)` returns the sensor z of least RMS spot radius of an axial object at `distanceMm` with the stop wide open (`docs/schema/sensor.md`, Auto focus).
 - `sensorToPixel(rig, x, y)` and `pixelToSensor(rig, col, row)`.
-- `lensSqueeze(lens)`, `nominalSqueeze(lens)`, `cameraSensorWidth(apertureMm, lens, focalMm, fit)`, `plateSensorHeight(width, cols, rows, squeeze, desqueezedPlate)`, and `frameSensorHeight(rig, cols, rows, plate)` (`sensor` and `camera` in the rig schema).
+- `lensSqueeze(lens)`, `nominalSqueeze(lens)`, `cameraSensorWidth(apertureMm, lens, focalMm, fit)`, `plateSensorHeight(width, cols, rows, squeeze, desqueezedPlate)`, `frameSensorSize(rig, cols, rows, plate)`, and `frameSensorHeight(rig, cols, rows, plate)` (`sensor` and `camera` in the rig schema).
 
 `iris.js`: defines the iris opening and outline.
 - `irisScale(paraxial, fNumber)` returns the iris radius in stop UV units: the wide open f-number `abs(efl) / (2 entrance pupil radius)` from `paraxialTrace` over `fNumber`, at most 1. The trace applies it where a ray first crosses the stop.

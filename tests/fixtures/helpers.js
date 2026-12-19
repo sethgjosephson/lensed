@@ -14,6 +14,12 @@ export function readJSON(path) {
   return JSON.parse(readRepo(path));
 }
 
+// The lens document with its iris mechanism switched off, so iris.fNumber, rotation, and roundness set the iris.
+export function mechanismOff(doc) {
+  doc.iris = { ...doc.iris, mechanism: { ...(doc.iris?.mechanism || {}), enabled: false } };
+  return doc;
+}
+
 export function near(actual, expected, tol, label = '') {
   if (!(Math.abs(actual - expected) <= tol)) {
     throw new Error(`${label} expected ${expected} within ${tol}, got ${actual}`);

@@ -2,14 +2,22 @@
 // The host's node has one Sources choice, link.sources: "plate", "3d", "manual", or "plate3d" (the plate and the 3D scene together); the inputs are whatever is plugged into the node, so the pane offers no file inputs.
 // Pure functions, no DOM: tests/hostsources.test.js runs them in Node.
 
-import { platePixelEmitter, fieldPosition, imageScale } from '../../../core/sources.js';
+import { platePixelEmitter, hostManualEmitter, fieldPosition, imageScale } from '../../../core/sources.js';
 import { normalizeRig } from '../../../core/rig.js';
 import { chiefRayImage, imageDirection } from '../../../core/starburst.js';
-import { SOURCE_CHOICES, readsPlate, readsScene, modeChoice, choiceSources } from './sourceChoice.js';
+import { SOURCE_CHOICES, SOURCE_CHOICE_LABELS, readsPlate, readsScene, modeChoice, choiceSources } from './sourceChoice.js';
 
 const DEG = Math.PI / 180;
 
 export const HOST_SOURCES = SOURCE_CHOICES;
+
+// The options of a host window's Sources choice, [value, label], labeled as on the Nuke node.
+export const HOST_SOURCE_OPTIONS = SOURCE_CHOICES.map((k) => [k, SOURCE_CHOICE_LABELS[k]]);
+
+// Whether a host window edits the node's Sources choice: Nuke reads it back on Accept (link.sources, plugins/nuke/lensed_link.py), other hosts set it on the effect.
+export function hostSourcesEditable(host) {
+  return host === 'Nuke';
+}
 
 // The manual source of a host's pixel: {xDeg, yDeg, sizeDeg}, the angles and angular radius of the emitter the host's plugin makes of a disk of sizePx pixels around continuous pixel (col, row) of its frame of cols by rows pixels.
 // The direction is the one whose direct path image lands on the pixel (imageDirection in core/starburst.js, image_direction in lensed-pack), and the angular radius that of platePixelEmitter in core/sources.js, as lensed-session's add_manual_source makes them.
@@ -21,6 +29,33 @@ export function hostManualFromPixels(rig, { col, row, cols, rows, sizePx }) {
   const manual = { xDeg: Math.atan2(dir[0], -dir[2]) / DEG, yDeg: Math.atan2(dir[1], -dir[2]) / DEG };
   if (sizePx > 0) manual.sizeDeg = e.angularRadius / DEG;
   return manual;
+}
+
+// A manual source entry of a scene's emitters.manual {xDeg, yDeg, intensity, sizeDeg, spectrum} as an emitter from its field angles, as manual_emitter in engine/lensed-pack/src/document.rs: the standalone app's manual source.
+// manualIndex is its index in the scene's emitters.manual, which keys its flicker (flicker_source_key in engine/lensed-core/src/flicker.rs).
+export function manualEntryEmitter(entry, index, distanceMm) {
+  const tx = Math.tan(entry.xDeg * DEG);
+  const ty = Math.tan(entry.yDeg * DEG);
+  const l = Math.hypot(tx, ty, 1);
+  const r = entry.intensity;
+  return {
+    dir: [tx / l, ty / l, -1 / l],
+    distanceMm,
+    radiance: [r, r, r],
+    angularRadius: entry.sizeDeg * DEG,
+    manual: true,
+    manualIndex: index,
+    ...(entry.spectrum && entry.spectrum !== 'smooth' ? { spectrum: entry.spectrum } : {}),
+  };
+}
+
+// The host's manual source as the host renders it, in a host window: the emitter lensed-session's add_manual_source makes of a disk of sizePx pixels (at least half a pixel, as the plugins pass it) around continuous pixel (col, row) of the host's frame of cols by rows pixels at the entry's brightness (hostManualEmitter in core/sources.js).
+// It counts as a source on the frame, so with the host's plate loaded it draws its flares and not a disk of its own, as in the host.
+// The entry's spectrum, which the host does not take, is kept when it is not smooth.
+export function hostManualSourceEmitter(rig, { col, row, cols, rows, sizePx }, entry, index) {
+  const r = entry.intensity;
+  const e = hostManualEmitter(rig, cols, rows, col, row, Math.max(0.5, sizePx || 0), [r, r, r], index);
+  return { ...e, manual: true, ...(entry.spectrum && entry.spectrum !== 'smooth' ? { spectrum: entry.spectrum } : {}) };
 }
 
 // The host's pixels of a manual source {xDeg, yDeg, sizeDeg}, the inverse of hostManualFromPixels: {col, row, sizePx} on a frame of cols by rows pixels, or null without an image point.
@@ -146,4 +181,14 @@ export function skippedReasons(res) {
 // The title of the host block: "From Nuke Lensed1".
 export function hostTitle(host, node) {
   return ['From', host || 'the host', node].filter(Boolean).join(' ');
+}
+
+// The line of the host block that says where its read only choices are set: the Plate on the node in Nuke, whose Sources choice the app edits, and Sources and Plate on the effect in any other host.
+export function hostSetOn(host) {
+  return hostSourcesEditable(host) ? 'Plate is set on the node.' : 'Sources and Plate are set on the effect.';
+}
+
+// The host block's plate row: sources.plateSqueeze as the Input section's plate choice names it.
+export function plateSqueezeLabel(plateSqueeze) {
+  return plateSqueeze === 'squeezed' ? 'squeezed anamorphic' : 'spherical or desqueezed';
 }

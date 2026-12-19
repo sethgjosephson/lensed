@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.1.2
+
+### Added
+
+- A Sources dropdown in the app's Quick tab. In a window opened from Nuke it and the From Nuke block change the Sources choice (Plate, 3D, Manual, Plate + 3D), and Accept sets it on the node. The link carries the Scene input's lights on every choice when the scene has a camera.
+
+### Changed
+
+- Every lens of the library has the iris mechanism on: the opening is round wide open and the blades turn as the lens stops down. A rig file without `iris.mechanism.enabled` keeps it off. A Nuke node, an OpenFX effect, or an After Effects effect saved with an earlier version keeps it off, until another lens is chosen, Reset to lens is pressed, or Mechanism is switched on.
+- Focus point in the After Effects plugin picks Focus depth (mm) from the depth under it, with a keyframe when Focus depth (mm) has keyframes; Focus from has Rig, Distance, and Depth.
+- The After Effects panel follows the Nuke node: a DoF group after Lensed holds the depth of field switch, the focus, the depth layer, and the depth of field settings, the contamination settings are split by element, and controls that do not apply are grayed out.
+- f-number and Zoom in the After Effects plugin animate, and every frame renders the value the control shows; the plugin leaves their keyframes as the user set them.
+
+### Fixed
+
+- An f-number below the lens's wide open one is named with the f-number rendered: in the plugins' warnings, the After Effects Warnings rows, the Nuke node's line under Zoom, and the app's quick panel. The Nuke node's focal plane setup view takes the f-number rendered.
+- The From the host block of the app says which choices are set on the node or the effect, and shows the Plate choice.
+- The app's desqueeze follows the plate's pixel aspect, from the host's input format or the file's header, so a plate of pixel aspect 2 on a spherical lens shows as the host's viewer shows it.
+- A portrait plate turns the sensor of a spherical lens, as a camera held on its side: a 36 by 24 mm lens sensor is 24 mm wide and 36 mm high on a 2:3 portrait plate, in the app and every plugin. A sensor width typed by hand, fitted to a camera, or set by Fit to plate stays the horizontal side (`sensor.turn`).
+- The sensor response's low pass filter and mosaic act on the light Lensed adds, not on the plate, which a camera has filtered and mosaiced already: a plate keeps its sharpness with Sensor response on. A plate drawn through the depth of field or the lens blur passes through too.
+- The After Effects plugin shows the Barrel and hood settings, which were missing from its panel.
+- The After Effects plugin keeps an effect's engine and the warnings of its last render while any copy of its sequence data lives. The setdown of one copy, such as the render thread's, released them, which made a new engine and could leave the Warnings rows at None after a change.
+- A Nuke script saved with another lens library keeps its lens, its rig file from the app, and its rig overrides when it loads and on Refresh lens library. The Lens dropdown's new entries chose the lens at the saved index for a moment, which dropped a rig file from the app and a rim finish set by hand.
+- The app opened from After Effects or Nuke draws the manual source as the plugin renders it: flares and a starburst with no disk of its own, at the plugin's energy. It drew a large round glow that hid the starburst. The source keeps its pixel and size through a lens change in the app.
+
 ## 0.1.1
 
 ### Fixed

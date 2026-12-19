@@ -5,7 +5,7 @@ import { buildPsfAtlas, applyPsf, kernelMoments, psfSymmetry, besselJ1, toHalfBi
 import { paraxialSegment, lensSqueeze } from '../core/sensor.js';
 import { mediumIndices } from '../core/trace.js';
 import { irisEdgeRadius, irisScaleOf } from '../core/starburst.js';
-import { readJSON } from './fixtures/helpers.js';
+import { readJSON, mechanismOff } from './fixtures/helpers.js';
 
 // Moments of channel c of node (i, j).
 const moments = (a, i, j, c = 1) => kernelMoments(a.kernels, ((j * a.fieldCols + i) * 3 + c) * a.size * a.size, a.size);
@@ -185,7 +185,9 @@ test('edge black darkens the frame border of a flat image and edge repeat keeps 
 });
 
 test('mirrored nodes match traced nodes', () => {
+  // The iris mechanism, which turns the blades, is off, so the iris has rotation 0 and mirrors.
   const rig = rigWith('lenses/dgauss.50mm.json', (r) => {
+    mechanismOff(r);
     r.sensor.cols = 192;
     r.sensor.rows = 128;
     r.lensBlur = { pupilSamples: 32, diffraction: false, fieldSamples: [5, 4] };
@@ -198,8 +200,8 @@ test('mirrored nodes match traced nodes', () => {
   for (const n of a.nodes) {
     assert.ok(Math.abs(n.rmsPx[1] - b.nodes[n.j * 5 + n.i].rmsPx[1]) < 0.02 * (1 + n.rmsPx[1]), `node ${n.i}, ${n.j}`);
   }
-  // A nine blade iris is not mirror symmetric across x = 0.
-  const mp = normalizeRig(readJSON('lenses/masterprime-2004.50mm.json'));
+  // A nine blade iris at rotation 0, its mechanism off, is not mirror symmetric across x = 0.
+  const mp = normalizeRig(mechanismOff(readJSON('lenses/masterprime-2004.50mm.json')));
   assert.deepEqual(psfSymmetry(mp), { mirrorX: false, mirrorY: true });
 });
 

@@ -1,4 +1,6 @@
 // Sensor and film response: what a camera does to the light that reaches the sensor, applied to the linear sum of every layer at sensor resolution.
+// The plate passes through the low pass filter and the color filter array: it is a camera's image already, recorded through that camera's own filter and mosaic, so only the light Lensed adds is filtered and mosaiced.
+// Each photosite records the plate's value of its channel plus the filtered added light, and the demosaic interpolates what the photosite adds to the plate (noise and the full well clip included), so a plate alone comes back as it went in.
 // Pure module, no DOM, no fetch.
 // kernels/response.wgsl implements the same mechanism, and engine/lensed-gpu/src/stages/response.rs draws it.
 //
@@ -353,38 +355,43 @@ function photosite(v, c, x, y, P) {
   return [clean / P.electronsPerUnit, noisy / P.electronsPerUnit];
 }
 
-// First pass, as csMosaic in kernels/response.wgsl: the low pass filtered source sampled by the photosites, without and with noise.
-// Returns {clean, noisy}, each {width, height, data} with RGB per pixel; with the mosaic on, channel 0 holds the photosite value and the others are 0.
-export function responseMosaic(source, P) {
-  const { width, height } = source;
+// First pass, as csMosaic in kernels/response.wgsl: the low pass filtered added light plus the plate, sampled by the photosites, without and with noise.
+// `added` is the light Lensed adds and `plate` the plate passed through, each {width, height, data} with RGB per pixel, or null for none.
+// Returns {clean, noisy}, each {width, height, data} with RGB per pixel, holding what each photosite records less the plate's value of its channel; with the mosaic on, channel 0 holds that of the photosite and the others are 0.
+export function responseMosaic(added, P, plate = null) {
+  const { width, height } = added;
   const clean = new Float32Array(width * height * 3);
   const noisy = new Float32Array(width * height * 3);
   const s = [0, 0, 0];
   const t = [0, 0, 0];
+  const q = [0, 0, 0];
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const o = (y * width + x) * 3;
       if (P.flags & FLAG.olpf) {
         s[0] = s[1] = s[2] = 0;
         for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-          bilinear(source, x + 0.5 + dx * P.olpfHalf, y + 0.5 + dy * P.olpfHalf, t);
+          bilinear(added, x + 0.5 + dx * P.olpfHalf, y + 0.5 + dy * P.olpfHalf, t);
           for (let c = 0; c < 3; c++) s[c] += 0.25 * t[c];
         }
       } else {
-        for (let c = 0; c < 3; c++) s[c] = source.data[o + c];
+        for (let c = 0; c < 3; c++) s[c] = added.data[o + c];
       }
-      // The filtered value is held as float32, as the GPU holds it.
-      for (let c = 0; c < 3; c++) s[c] = Math.fround(s[c]);
+      // The filtered value, the plate, and the light on the photosite are held as float32, as the GPU holds them.
+      for (let c = 0; c < 3; c++) {
+        q[c] = plate ? Math.fround(plate.data[o + c]) : 0;
+        s[c] = Math.fround(Math.fround(s[c]) + q[c]);
+      }
       if (P.flags & FLAG.mosaic) {
         const c = siteChannel(P.pattern, x, y);
         const [a, b] = photosite(s[c], c, x, y, P);
-        clean[o] = a;
-        noisy[o] = b;
+        clean[o] = a - q[c];
+        noisy[o] = b - q[c];
       } else {
         for (let c = 0; c < 3; c++) {
           const [a, b] = photosite(s[c], c, x, y, P);
-          clean[o + c] = a;
-          noisy[o + c] = b;
+          clean[o + c] = a - q[c];
+          noisy[o + c] = b - q[c];
         }
       }
     }
@@ -550,19 +557,27 @@ function grainField(P, c, x, y, t) {
 
 // Applies the sensor and film response to a linear RGB image at sensor resolution, the CPU reference of kernels/response.wgsl.
 // `image` is {width, height, data} with RGB per pixel, row 0 at the top; `frame` is the frame number; `table` is the grain table (built when not given).
+// `plate` is the part of `image` that is the plate passed through, {width, height, data} of the same size, or null: it skips the low pass filter, the color filter array, and the demosaic.
 // Returns {image, response, noise, grain}, each a Float32Array of RGB per pixel, with source + response + noise + grain = image.
-export function sensorResponse(image, rig, frame = 0, table = null) {
+export function sensorResponse(image, rig, frame = 0, table = null, plate = null) {
   const { width, height } = image;
   const P = responseParams(rig, frame, width, height);
   const grainData = P.flags & FLAG.grain ? (table || grainTable(rig, width, height)).data : null;
-  const { clean, noisy } = responseMosaic(image, P);
+  // The light Lensed adds: the image less the plate, as csSum in kernels/response.wgsl sums it without the plate.
+  const added = plate ? { width, height, data: image.data.map((v, i) => v - plate.data[i]) } : image;
+  const { clean, noisy } = responseMosaic(added, P, plate);
   const n = width * height * 3;
   const out = { image: new Float32Array(n), response: new Float32Array(n), noise: new Float32Array(n), grain: new Float32Array(n) };
+  // The plate's value plus the demosaiced photosite values, which hold what the photosites add to the plate.
+  const withPlate = (rgb, o) => {
+    if (plate) for (let c = 0; c < 3; c++) rgb[c] += Math.fround(plate.data[o + c]);
+    return rgb;
+  };
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const o = (y * width + x) * 3;
-      const A = desaturateHighlights(demosaicAt(clean, x, y, P), P);
-      const B = P.flags & FLAG.noise ? desaturateHighlights(demosaicAt(noisy, x, y, P), P) : A.slice();
+      const A = desaturateHighlights(withPlate(demosaicAt(clean, x, y, P), o), P);
+      const B = P.flags & FLAG.noise ? desaturateHighlights(withPlate(demosaicAt(noisy, x, y, P), o), P) : A.slice();
       const C = B.slice();
       if (grainData) {
         for (let c = 0; c < 3; c++) {

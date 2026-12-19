@@ -110,7 +110,11 @@ fn the_frozen_fixture_pack_verifies_as_stored() {
     let v = verify(&mut FolderArchive::open(&fixture_dir()).unwrap()).unwrap();
     assert_eq!((v.manifest.id.as_str(), v.manifest.version.as_str(), v.lenses, v.manifest.requires.rig), (ID, "1.0.0", 1, 1));
     // The fixture is a copy of a public lens with meta.pack added and nothing else changed.
-    let public: Value = serde_json::from_str(&std::fs::read_to_string(fixture_dir().join("../../../../lenses").join(LENS)).unwrap()).unwrap();
+    let mut public: Value = serde_json::from_str(&std::fs::read_to_string(fixture_dir().join("../../../../lenses").join(LENS)).unwrap()).unwrap();
+    // The fixture was copied from the lens file without its iris mechanism, so the comparison leaves that block out.
+    public["iris"].as_object_mut().unwrap().remove("mechanism");
+    // The fixture holds the starburst size the lens file had when it was copied.
+    public["starburst"]["size"] = json!(40);
     let mut packed: Value = serde_json::from_str(&std::fs::read_to_string(fixture_dir().join("lenses").join(LENS)).unwrap()).unwrap();
     assert_eq!(packed["meta"]["pack"], json!({ "id": ID, "name": "Lensed Test Fixture", "version": "1.0.0" }));
     packed["meta"].as_object_mut().unwrap().remove("pack");

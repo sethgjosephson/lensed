@@ -477,6 +477,9 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         char *s = nullptr;
         gParam->paramGetValueAtTime(param(effect, kParamRigOverrides), time, &s);
         std::string overrides = s && *s ? s : "null";
+        // A saved project from before 0.1.2 that keepMechanism has not marked yet renders with the rig override it is to get.
+        std::string kept, rigText;
+        if (mechanismUnsetOnSaved(effect) && readFile(rigPath, rigText) && mechanismOffOverrides(rigText, overrides == "null" ? std::string() : overrides, kept)) overrides = kept;
         if (overrides != inst->overrides) {
             if ((st = lensed_scene_set_rig_overrides(e, overrides.c_str())) != LENSED_OK) return engineFail(st, "rig overrides");
             inst->overrides = overrides;
@@ -657,12 +660,12 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         inst->lensFit = cameraFit;
     }
     {
-        // The sensor: the width from a 3D camera's aperture, and the focus of this frame with the sensor plane automatic, as setting the focus makes it.
+        // The sensor: the width from a 3D camera's aperture, which is the camera's horizontal one and does not turn with a portrait frame, and the focus of this frame with the sensor plane automatic, as setting the focus makes it.
         std::string sensor;
         if (apertureMm > 0.0) {
             double sensorWidth = 0.0;
             if ((st = lensed_scene_camera_sensor_width(e, apertureMm, focalMm, &sensorWidth)) != LENSED_OK) return engineFail(st, "camera aperture");
-            std::snprintf(part, sizeof(part), "\"width\":%.17g", sensorWidth);
+            std::snprintf(part, sizeof(part), "\"width\":%.17g,\"turn\":false", sensorWidth);
             sensor += part;
         }
         if (!std::isnan(focusMm)) {

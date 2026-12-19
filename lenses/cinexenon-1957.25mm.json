@@ -203,7 +203,10 @@
     "blades": 10,
     "fNumber": 1.4,
     "rotation": 0,
-    "roundness": 0.1
+    "roundness": 0.1,
+    "mechanism": {
+      "enabled": true
+    }
   },
   "sensor": {
     "width": 10.26,
@@ -232,7 +235,7 @@
   "starburst": {
     "enabled": true,
     "gain": 0.1,
-    "size": 40,
+    "size": 10,
     "falloff": 5.3
   },
   "render": {

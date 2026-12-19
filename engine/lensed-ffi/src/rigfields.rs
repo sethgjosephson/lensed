@@ -177,6 +177,7 @@ fn sorted(v: &Value) -> Value {
 /// A field set under lens.barrel sets the rig file's own wall list aside (lens.walls null) when it has one.
 /// lens.barrel.throat.enabled set to true gives each throat field that neither the overrides nor the rig file set the barrel's value.
 /// sensor.focusDistanceMm set while sensor.z is a number sets sensor.z to "auto".
+/// sensor.width or sensor.height set also sets sensor.turn false; either cleared while neither is set any more clears the sensor.turn override (docs/schema/sensor.md, Frame).
 /// depthOfField.quality set to a rung removes the overrides of the fields the rung sets; set to "custom" it sets them to the values they rendered with.
 /// A field a rung sets, set while the quality names a rung, sets the quality to "custom" and the other fields the rung sets to the values they rendered with.
 /// A depthOfField override on a rig file without a depthOfField section also sets the quality it rendered with, unless the overrides name one.
@@ -201,11 +202,16 @@ pub fn merge_overrides(rig: &Value, overrides: &Value, patch: &Value) -> Result<
     let mut barrel = false;
     let mut throat_on = false;
     let mut focus = false;
+    let mut typed_size = false;
+    let mut cleared_size = false;
     for (path, v) in fields {
+        let size = path == "sensor.width" || path == "sensor.height";
         if v.is_null() {
+            cleared_size |= size;
             clear_path(&mut data, &path.split('.').collect::<Vec<_>>());
             continue;
         }
+        typed_size |= size;
         focus |= path == "sensor.focusDistanceMm";
         barrel |= path.starts_with("lens.barrel.");
         throat_on |= path == "lens.barrel.throat.enabled" && v == Value::Bool(true);
@@ -243,6 +249,15 @@ pub fn merge_overrides(rig: &Value, overrides: &Value, patch: &Value) -> Result<
     }
     if barrel && get(rig, "lens.walls").is_some_and(Value::is_array) {
         set_path(&mut data, "lens.walls", Value::Null);
+    }
+    // A sensor size set here is kept as set: the sensor does not turn with a portrait frame; with neither size set any more, the lens's own sensor turns again.
+    if typed_size {
+        set_path(&mut data, "sensor.turn", Value::Bool(false));
+    } else if cleared_size {
+        let current = Value::Object(data.clone());
+        if get(&current, "sensor.width").is_none() && get(&current, "sensor.height").is_none() {
+            clear_path(&mut data, &["sensor", "turn"]);
+        }
     }
     // A focus distance set while sensor.z is a number also sets sensor.z to "auto", since only an automatic sensor plane focuses at sensor.focusDistanceMm (docs/schema/sensor.md).
     if focus {

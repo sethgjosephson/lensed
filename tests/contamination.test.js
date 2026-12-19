@@ -14,7 +14,7 @@ import { mediumIndices, intersectSurface, surfaceNormal, refract } from '../core
 import { paraxialTrace } from '../core/sensor.js';
 import { AUTO_FOCUS_LAMBDA_NM } from '../core/rig.js';
 import { wavelengthSamples } from '../core/color.js';
-import { readJSON, near } from './fixtures/helpers.js';
+import { readJSON, near, mechanismOff } from './fixtures/helpers.js';
 
 // Returns a normalized rig with the given contamination components of the front element enabled and patched.
 const mediumIndicesOf = (rig) => mediumIndices(rig.lens, AUTO_FOCUS_LAMBDA_NM);
@@ -203,7 +203,8 @@ test("a source's front footprint moves with its field angle", () => {
 
 // One scratch and one smudge put off the axis: a source whose footprint covers them scatters from them, the axial source does not.
 test('scratches and smudges scatter only for sources whose footprint covers them', () => {
-  const rig = dirtyRig({ scratches: { count: 1, arcRadiusMm: 0 }, smudge: { wipeRadiusMm: 0, ridgeCount: 0 } }, normalizeRig(readJSON('lenses/dgauss.50mm.json')));
+  // The f-number is set after normalization, so the iris mechanism, whose opening normalization sets, is off.
+  const rig = dirtyRig({ scratches: { count: 1, arcRadiusMm: 0 }, smudge: { wipeRadiusMm: 0, ridgeCount: 0 } }, normalizeRig(mechanismOff(readJSON('lenses/dgauss.50mm.json'))));
   rig.iris.fNumber = 11;
   const model = contaminationModel(rig);
   const geo = model.geometry;

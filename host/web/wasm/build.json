@@ -1,11 +1,11 @@
 {
-  "sources": "0cceed0d4341813bc40e1c50a8c70decdefd771be61f0d7c43881def840f32e6",
+  "sources": "f5a24af2a08bebfe9328ca5b80731939f4c02845fcbc57987d7b6d7d98d58823",
   "files": {
-    "lensed_wasm_bg.wasm": "709c465d948c5451cab6ee5545920656d4515c2a9c3944d5fb3d22e8bf89cec6",
-    "lensed_wasm.js": "ad0b9125c531d1a491647cf73869cbb5b0816b2b0d4f4da99008d629b842d7ef"
+    "lensed_wasm_bg.wasm": "fea8e25fdd76fa04ea01140a862c8457aaf4590340d4d47c2324e261d491bfc8",
+    "lensed_wasm.js": "e7bfd24b9e7386b1980e24c87710b3d4514535c8312fbf5cad3874230d3f9040"
   },
-  "wasmBytes": 1805891,
-  "wasmGzipBytes": 569267,
+  "wasmBytes": 1827680,
+  "wasmGzipBytes": 577312,
   "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
   "wasmBindgen": "0.2.129"
 }

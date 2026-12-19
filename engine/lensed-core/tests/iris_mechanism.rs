@@ -62,3 +62,18 @@ fn the_mechanism_turns_and_shapes_the_opening_with_the_stop() {
     assert!(last_roundness < 0.2, "at f/22 the opening is a polygon, roundness {last_roundness}");
     assert!(total_turn.to_degrees() > 5.0, "the opening turns {} degrees", total_turn.to_degrees());
 }
+
+#[test]
+fn the_field_context_takes_the_mechanism_scale() {
+    for f in [2.8, 8.0, 22.0] {
+        let r = rig(f, true);
+        let para = paraxial_trace(&r.lens, 550.0).unwrap();
+        let scale = lens_iris_scale(&r.lens, &para, f);
+        assert_eq!(lensed_core::cutoff::field_context(&r).unwrap().iris_radius, scale, "f/{f}: the probe context's iris radius");
+        assert_eq!(lensed_core::cutoff::FieldTable::for_rig(&r).unwrap().ctx.iris_radius, scale, "f/{f}: the field table's iris radius");
+        // Without the mechanism the context keeps the f-number's rule.
+        let plain = rig(f, false);
+        let open = para.efl.abs() / (2.0 * para.entrance_pupil_radius);
+        assert_eq!(lensed_core::cutoff::field_context(&plain).unwrap().iris_radius, (open / f).min(1.0), "f/{f}: without the mechanism");
+    }
+}

@@ -19,9 +19,11 @@ const TOLERANCE = 1e-12;
 
 function compute() {
   // The frozen values were computed with the sensor on the paraxial image (sensor.focusPlane "paraxial").
+  // They were computed with the lens file's iris before it set iris.mechanism, so the mechanism is left out.
   const readJSON = (p) => {
     const doc = JSON.parse(readFileSync(join(ROOT, p), 'utf8'));
     if (doc.sensor) doc.sensor.focusPlane = 'paraxial';
+    if (doc.iris) delete doc.iris.mechanism;
     return doc;
   };
   // Typed arrays as plain arrays, NaN and infinities as strings, so JSON keeps them.

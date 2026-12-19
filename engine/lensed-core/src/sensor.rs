@@ -479,7 +479,40 @@ pub fn traced_nominal_squeeze(lens: &Lens) -> f64 {
     }
 }
 
-/// Sensor height in mm a frame of cols by rows pixels sets on a normalized rig, as a loaded plate or a host's frame does: plate_sensor_height with nominal_squeeze, the plate desqueezed when `plate` is true and sources.plateSqueeze is "desqueezed".
+/// Sensor width and height in mm for a frame of cols by rows pixels, from a sensor `width` by `height` mm on a frame of own_cols by own_rows pixels (docs/schema/sensor.md, Frame).
+/// With `turn` false, or for an anamorphic lens (squeeze other than 1), the width stays and the height is plate_sensor_height.
+/// With `turn` None or true and a spherical lens the sensor is a physical rectangle that turns with the camera: the frame's long side takes L, and the short side follows the frame's aspect.
+/// L is the height when `turn` is true and the own frame is portrait, the state a turned sensor is written in, and the width otherwise.
+/// A landscape or square frame keeps the width of a sensor that is not written turned, and the height is plate_sensor_height.
+#[allow(clippy::too_many_arguments)]
+pub fn frame_size(width: f64, height: f64, own_cols: f64, own_rows: f64, turn: Option<bool>, squeeze: f64, desqueezed_plate: bool, cols: f64, rows: f64) -> [f64; 2] {
+    if turn == Some(false) || squeeze != 1.0 {
+        return [width, plate_sensor_height(width, cols, rows, squeeze, desqueezed_plate)];
+    }
+    let long = if turn == Some(true) && own_rows > own_cols { height } else { width };
+    if rows > cols {
+        [long * cols / rows, long]
+    } else {
+        [long, plate_sensor_height(long, cols, rows, squeeze, desqueezed_plate)]
+    }
+}
+
+/// Sensor width and height in mm a frame of cols by rows pixels sets on a normalized rig, as a loaded plate or a host's frame does: frame_size with the rig's sensor, sensor.turn, and nominal_squeeze, the plate desqueezed when `plate` is true and sources.plateSqueeze is "desqueezed".
+pub fn frame_sensor_size(rig: &Rig, cols: f64, rows: f64, plate: bool) -> [f64; 2] {
+    let s = &rig.sensor;
+    frame_size(s.width, s.height, s.cols as f64, s.rows as f64, s.turn, nominal_squeeze(&rig.lens), plate && rig.sources.plate_squeeze == "desqueezed", cols, rows)
+}
+
+/// Sets a host's frame of cols by rows pixels on a normalized rig, as a host's sensor size sets it (lensed-session's scene_rig): the sensor width and height of frame_sensor_size with the plate desqueezed, found from the rig's own frame, then sensor.cols and sensor.rows.
+pub fn set_host_frame(rig: &mut Rig, cols: u32, rows: u32) {
+    let [width, height] = frame_sensor_size(rig, cols as f64, rows as f64, true);
+    rig.sensor.cols = cols;
+    rig.sensor.rows = rows;
+    rig.sensor.width = width;
+    rig.sensor.height = height;
+}
+
+/// The height of frame_sensor_size.
 pub fn frame_sensor_height(rig: &Rig, cols: f64, rows: f64, plate: bool) -> f64 {
-    plate_sensor_height(rig.sensor.width, cols, rows, nominal_squeeze(&rig.lens), plate && rig.sources.plate_squeeze == "desqueezed")
+    frame_sensor_size(rig, cols, rows, plate)[1]
 }

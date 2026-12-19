@@ -31,6 +31,8 @@ fn setup(fx: &Value) -> (Rig, TextureImages) {
     let mut raw: Value = serde_json::from_str(&text).unwrap();
     raw["contamination"] = fx["contamination"].clone();
     raw["iris"]["fNumber"] = fx["fNumber"].clone();
+    // The fixture's values were recorded with the iris iris.fNumber sets, without the lens file's iris mechanism.
+    raw["iris"]["mechanism"] = serde_json::json!({ "enabled": false });
     // The fixture's values were recorded with the sensor on the paraxial image (sensor.focusPlane "paraxial").
     raw["sensor"]["focusPlane"] = Value::String("paraxial".into());
     let rig = Rig::from_value(&raw).and_then(|r| r.normalize()).expect("rig");

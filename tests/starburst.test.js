@@ -7,7 +7,7 @@ import {
 import { defaultRig, normalizeRig, validateRig } from '../core/rig.js';
 import { paraxialTrace } from '../core/sensor.js';
 import { wavelengthSamples } from '../core/color.js';
-import { readJSON, near } from './fixtures/helpers.js';
+import { readJSON, near, mechanismOff } from './fixtures/helpers.js';
 
 function rigWithIris(patch) {
   const r = defaultRig();
@@ -172,7 +172,8 @@ test('the pattern grows with wavelength: red spreads wider than blue', () => {
 });
 
 test('texel pitch on the sensor is lambda N / padding at the reference wavelength', () => {
-  const doc = readJSON('lenses/dgauss.50mm.json');
+  // The aperture is the one iris.fNumber sets, without the lens file's iris mechanism.
+  const doc = mechanismOff(readJSON('lenses/dgauss.50mm.json'));
   doc.iris.fNumber = 8;
   const rig = normalizeRig(doc);
   const para = paraxialTrace(rig.lens, 550);
@@ -219,8 +220,9 @@ test('starburstAnamorphicRatio is |eflX / efl|: 0.5 on a 2x anamorphic 50mm and 
 
 // ---- Field dependent starburst (starburst.fieldDependent) ----
 
+// The double Gauss with the stop iris.fNumber sets, without the lens file's iris mechanism.
 function dgauss(fNumber) {
-  const raw = readJSON('lenses/dgauss.50mm.json');
+  const raw = mechanismOff(readJSON('lenses/dgauss.50mm.json'));
   if (fNumber) raw.iris.fNumber = fNumber;
   return normalizeRig(raw);
 }

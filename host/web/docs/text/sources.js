@@ -97,8 +97,9 @@ export const TEXT = {
   'src.test.spectrum': 'Sets the spectrum of the manual source: smooth fits its RGB; sodium, led, and fluorescent are lamp spectra at the luminance of its radiance.',
 
   // From the host.
-  'group.src.host': "Shows the host node's Sources choice read only, with the 3D scene's camera, lens fit, dome, and lights.",
-  'src.host.sources': "Shows the node's Sources choice, which is set on the node.",
+  'group.src.host': "Shows the host node's Sources and Plate choices, with the 3D scene's camera, lens fit, dome, and lights.",
+  'src.host.sources': "Sets where sources come from; Accept sets it on the node. Plate, the 3D scene's lights, the Manual source, or Plate + 3D.",
+  'src.host.plate': "Shows the node's Plate choice: a squeezed anamorphic plate, or a spherical or desqueezed one. It is set on the node.",
   'src.host.camera': 'Shows the camera of the 3D scene plugged into the node.',
   'src.host.lensFit': "Sizes the sensor from the 3D scene's camera: Fit to camera maps the lens to its field, Physical uses its aperture over the lens squeeze.",
 

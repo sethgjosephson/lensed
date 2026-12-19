@@ -10,6 +10,8 @@ fn rig(f_number: f64, focus_mm: f64) -> Rig {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("lenses").join("dgauss.50mm.json");
     let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     doc["iris"]["fNumber"] = json!(f_number);
+    // The methods are compared on the polygon iris of iris.fNumber, without the lens file's iris mechanism.
+    doc["iris"]["mechanism"] = json!({ "enabled": false });
     doc["sensor"]["z"] = json!("auto");
     doc["sensor"]["focusDistanceMm"] = json!(focus_mm);
     Rig::from_value(&doc).unwrap()

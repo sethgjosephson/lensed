@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { paraxialTrace, focusZ, sensorToPixel, pixelToSensor, lensSqueeze, plateSensorHeight, nominalSqueeze, frameSensorHeight } from '../core/sensor.js';
+import { paraxialTrace, focusZ, sensorToPixel, pixelToSensor, lensSqueeze, plateSensorHeight, nominalSqueeze, frameSensorHeight, frameSensorSize } from '../core/sensor.js';
 import { traceRay, propagateToZ } from '../core/trace.js';
 import { layoutSurfaces } from '../core/prescription.js';
 import { normalizeRig, defaultRig } from '../core/rig.js';
@@ -114,6 +114,27 @@ test('frameSensorHeight takes the nominal squeeze, so the sensor of a lens that 
   assert.equal(frameSensorHeight(farRig, 1920, 1080, false), plateSensorHeight(farRig.sensor.width, 1920, 1080, 1, false));
   const dgauss = normalizeRig(readJSON('lenses/dgauss.50mm.json'));
   assert.equal(frameSensorHeight(dgauss, 1920, 1080, true), dgauss.sensor.width * 1080 / 1920);
+});
+
+test('frameSensorSize turns the sensor of a spherical lens for a portrait frame and keeps a landscape frame as it was', () => {
+  const dgauss = normalizeRig(readJSON('lenses/dgauss.50mm.json'));
+  assert.equal(dgauss.sensor.turn, undefined);
+  // A landscape frame keeps the width and the height of frameSensorHeight before sensor.turn.
+  assert.deepEqual(frameSensorSize(dgauss, 1920, 1080, true), [36, plateSensorHeight(36, 1920, 1080, 1, true)]);
+  // A 2:3 portrait plate is the 36 by 24 mm sensor on its side, and the turned rig takes the long side back for a landscape plate.
+  assert.deepEqual(frameSensorSize(dgauss, 4000, 6000, true), [24, 36]);
+  const turned = normalizeRig({ ...dgauss, sensor: { ...dgauss.sensor, width: 24, height: 36, cols: 4000, rows: 6000, turn: true } });
+  assert.deepEqual(frameSensorSize(turned, 6000, 4000, true), [36, 24]);
+  // A rig a version without sensor.turn wrote on a portrait plate (36 by 54 mm) keeps its width on a landscape plate and turns from it on a portrait one.
+  const legacy = normalizeRig({ ...dgauss, sensor: { ...dgauss.sensor, width: 36, height: 54, cols: 4000, rows: 6000 } });
+  assert.deepEqual(frameSensorSize(legacy, 1920, 1080, true), [36, plateSensorHeight(36, 1920, 1080, 1, true)]);
+  assert.deepEqual(frameSensorSize(legacy, 4000, 6000, true), [24, 36]);
+  // A width the user typed (sensor.turn false) is the horizontal side.
+  const typed = normalizeRig({ ...dgauss, sensor: { ...dgauss.sensor, turn: false } });
+  assert.deepEqual(frameSensorSize(typed, 4000, 6000, true), [36, 54]);
+  // An anamorphic lens does not turn.
+  const kowa = normalizeRig(readJSON('lenses/lookalike/kowa-cine-prominar-anamorphic/kowa-cine-prominar-anamorphic.40mm.json'));
+  assert.equal(frameSensorSize(kowa, 1080, 1920, true)[0], kowa.sensor.width);
 });
 
 test('lens.squeeze round trips, is a number above 0, and is the nominal squeeze and the frame height', async () => {

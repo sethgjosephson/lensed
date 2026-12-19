@@ -92,3 +92,10 @@ pub fn sensor_row_to_point(height: f64, rows: f64, row: f64) -> f64 {
 pub fn sensor_plate_height(width: f64, cols: f64, rows: f64, squeeze: f64, desqueezed_plate: bool) -> f64 {
     sensor::plate_sensor_height(width, cols, rows, squeeze, desqueezed_plate)
 }
+
+/// The sensor width and height in millimeters for a frame of cols by rows pixels, from a sensor on a frame of own_cols by own_rows pixels (frame_size in lensed-core).
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn sensor_frame_size(width: f64, height: f64, own_cols: f64, own_rows: f64, turn: Option<bool>, squeeze: f64, desqueezed_plate: bool, cols: f64, rows: f64) -> Vec<f64> {
+    sensor::frame_size(width, height, own_cols, own_rows, turn, squeeze, desqueezed_plate, cols, rows).to_vec()
+}

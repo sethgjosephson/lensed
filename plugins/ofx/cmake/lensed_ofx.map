@@ -6,6 +6,7 @@
     LensedFocusForDepth;
     LensedFrameFocal;
     LensedFrameSensorHeight;
+    LensedFrameSensorSize;
     LensedLensSqueeze;
     LensedLastError;
   local:

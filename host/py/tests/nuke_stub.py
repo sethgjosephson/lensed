@@ -53,6 +53,8 @@ class Knob:
         self._keys = {}
         self.link = None
         self.changes = 0
+        # The node that holds the knob, set by addKnob.
+        self.owner = None
 
     def Class(self):
         return self._kind
@@ -137,8 +139,12 @@ class Knob:
 
     def setValues(self, values):
         # As Nuke does, the new entries keep the index, not the label.
+        before = self.value()
         self._values = list(values)
         self._value = min(self._value, max(len(self._values) - 1, 0))
+        # As Nuke does, a label that changes with the entries fires the node's knobChanged.
+        if self.value() != before:
+            _knob_changed(self.owner, self)
 
     def toScript(self):
         v = self.value()
@@ -222,6 +228,14 @@ class Knob:
         pass
 
 
+def _knob_changed(node, knob):
+    """Runs the knobChanged of the node that holds knob, when it is the Lensed Group's, as Nuke runs it after a set from Python."""
+    callback = node.knob("knobChanged") if node is not None else None
+    if callback is None or "lensed_nuke.knob_changed" not in str(callback.value()) or "lensed_nuke" not in sys.modules:
+        return
+    sys.modules["lensed_nuke"].knob_changed(node, knob)
+
+
 class _Curve:
     """The animation curve of a knob: its keys."""
 
@@ -300,6 +314,7 @@ class Node:
         if knob.name() in self._knobs:
             raise ValueError("knob %s already on %s" % (knob.name(), self._name))
         self._knobs[knob.name()] = knob
+        knob.owner = self
 
     def removeKnob(self, knob):
         self._knobs.pop(knob.name(), None)

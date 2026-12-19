@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.1.1"
+version = "0.1.2"
 description = "Desktop shell of Lensed"
 authors = ["Seth Josephson", "Enrique De la Garza", "Jeff Hodges"]
 license = "Apache-2.0"

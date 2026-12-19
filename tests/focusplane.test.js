@@ -4,10 +4,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeRig, validateRig, defaultRig } from '../core/rig.js';
 import { bestFocusZ, focusZ } from '../core/sensor.js';
-import { readJSON } from './fixtures/helpers.js';
+import { readJSON, mechanismOff } from './fixtures/helpers.js';
 
 const masterPrime = (focusMm, fNumber, plane, blades) => {
-  const doc = readJSON('lenses/masterprime-2004.50mm.json');
+  // The stop is the one iris.fNumber sets, without the lens file's iris mechanism.
+  const doc = mechanismOff(readJSON('lenses/masterprime-2004.50mm.json'));
   doc.sensor.focusDistanceMm = focusMm;
   doc.sensor.focusPlane = plane;
   doc.iris.fNumber = fNumber;

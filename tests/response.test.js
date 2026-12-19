@@ -381,3 +381,62 @@ test('the recorded image is never negative: black with noise, grain, and the mos
     assert.ok(out.image.every((x) => x >= 0), `v ${v}: smallest ${Math.min(...out.image)}`);
   }
 });
+
+test('a plate passed through keeps its in focus sharpness under the low pass filter and the mosaic, and the light added to it is filtered', () => {
+  // A plate of one pixel wide colored lines and a sharp edge, the detail a low pass filter and a demosaic soften.
+  const w = 24;
+  const h = 16;
+  const plate = flat(w, h, [0.1, 0.1, 0.1]);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (x % 4 === 0) plate.data.set([0.9, 0.2, 0.05], (y * w + x) * 3);
+      if (x >= 16) plate.data.set([0.02, 0.6, 0.8], (y * w + x) * 3);
+    }
+  }
+  // A point of added light at (5, 5).
+  const added = flat(w, h, [0, 0, 0]);
+  added.data.set([8, 8, 8], (5 * w + 5) * 3);
+  const image = { width: w, height: h, data: plate.data.map((v, i) => v + added.data[i]) };
+  for (const demosaic of DEMOSAIC_METHODS) {
+    const rig = rigWith({ olpf: { enabled: true, spacingPx: 1 }, mosaic: { enabled: true, demosaic } });
+    // The plate alone comes back as it went in, to float32 rounding of the photosite count.
+    const alone = sensorResponse(plate, rig, 0, null, plate);
+    let worst = 0;
+    for (let i = 0; i < plate.data.length; i++) worst = Math.max(worst, Math.abs(alone.image[i] - plate.data[i]));
+    assert.ok(worst < 1e-6, `${demosaic}: plate changed by ${worst}`);
+    // Filtered as if it were light on the sensor, the same plate loses its lines.
+    const filtered = sensorResponse(plate, rig, 0);
+    let soft = 0;
+    for (let i = 0; i < plate.data.length; i++) soft = Math.max(soft, Math.abs(filtered.image[i] - plate.data[i]));
+    assert.ok(soft > 0.1, `${demosaic}: the filtered plate changed by only ${soft}`);
+    // With added light, the plate is unchanged away from it, and with the bilinear demosaic, which has no undershoot for the clip at 0 to remove, the image is the plate plus the added light filtered and demosaiced on its own.
+    const both = sensorResponse(image, rig, 0, null, plate);
+    const light = sensorResponse(added, rig, 0);
+    let apart = 0;
+    let away = 0;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        for (let c = 0; c < 3; c++) {
+          const i = (y * w + x) * 3 + c;
+          apart = Math.max(apart, Math.abs(both.image[i] - (plate.data[i] + light.image[i])));
+          if (Math.max(Math.abs(x - 5), Math.abs(y - 5)) > 4) away = Math.max(away, Math.abs(both.image[i] - plate.data[i]));
+        }
+      }
+    }
+    if (demosaic === 'bilinear') assert.ok(apart < 1e-5, `${demosaic}: plate plus filtered light differs by ${apart}`);
+    assert.ok(away < 1e-6, `${demosaic}: the plate away from the added light changed by ${away}`);
+    // The added point is spread by the low pass filter: its pixel keeps a quarter of it.
+    assert.ok(both.image[(5 * w + 5) * 3 + 1] - plate.data[(5 * w + 5) * 3 + 1] < 3, `${demosaic}: the point was not spread`);
+  }
+});
+
+test('a plate passed through still takes the noise, the full well clip, and the grain', () => {
+  const plate = flat(32, 32, [0.2, 0.2, 0.2]);
+  const rig = rigWith({ mosaic: { enabled: true }, noise: { enabled: true, readElectrons: 10 }, grain: { enabled: true } });
+  const out = sensorResponse(plate, rig, 3, null, plate);
+  const noise = stats(channel(out.noise, 1));
+  const grain = stats(channel(out.grain, 1));
+  assert.ok(noise.variance > 0 && grain.variance > 0);
+  const clipped = sensorResponse(flat(8, 8, [30, 30, 30]), rigWith({ highlights: { enabled: true } }), 0, null, flat(8, 8, [30, 30, 30]));
+  for (const v of clipped.image) assert.ok(Math.abs(v - 15) < 1e-4, `clipped to ${v}`);
+});

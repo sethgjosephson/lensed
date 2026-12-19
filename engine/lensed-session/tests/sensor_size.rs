@@ -84,3 +84,22 @@ fn a_squeezed_plate_and_a_spherical_lens_get_square_pixels() {
         assert_eq!(host_height(&spherical, 1920, 1080), 36.0 * 1080.0 / 1920.0, "spherical at {focus} mm");
     }
 }
+
+// The sensor a session gives the double Gauss, whose file states a 36 by 24 mm sensor, under a host frame of cols by rows pixels, with the rig overrides `overrides`.
+fn dgauss_sensor(cols: u32, rows: u32, overrides: &str) -> [f64; 2] {
+    let mut session = Session::deferred(None, false);
+    session.set_rig_overrides(overrides).unwrap();
+    session.set_rig_json(&lens_file("lenses/dgauss.50mm.json").to_string()).unwrap();
+    session.set_sensor_size(cols, rows);
+    let rig = session.scene_rig().unwrap();
+    assert_eq!((rig.sensor.cols, rig.sensor.rows), (cols, rows));
+    [rig.sensor.width, rig.sensor.height]
+}
+
+#[test]
+fn a_portrait_host_frame_turns_the_lens_sensor_and_a_typed_width_stays_across() {
+    assert_eq!(dgauss_sensor(1920, 1080, "null"), [36.0, 36.0 * 1080.0 / 1920.0]);
+    assert_eq!(dgauss_sensor(4000, 6000, "null"), [24.0, 36.0]);
+    // A width the user typed comes with sensor.turn false (lensed_rig.set_value, rigfields merge_overrides) and stays the horizontal side.
+    assert_eq!(dgauss_sensor(4000, 6000, r#"{"sensor":{"width":36,"turn":false}}"#), [36.0, 54.0]);
+}

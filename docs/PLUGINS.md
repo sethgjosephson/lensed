@@ -58,6 +58,7 @@ The library holds the native engine (`engine/lensed-gpu`) and packs the scene wi
 | `lensed_focus_for_depth(rig_json, depth_mm, out_focus_mm)` | Returns the focus distance from the first surface vertex that focuses a rig on a depth measured from the plate camera center. |
 | `lensed_frame_focal(rig_json, out_efl_mm, out_focus_mm, out_plate_mm)` | Returns the lens's x z section efl focused at infinity, its focus focal length, and the plate camera's horizontal focal length. |
 | `lensed_frame_sensor_height(rig_json, cols, rows, out_height_mm)` | Returns the sensor height a host's frame of cols by rows pixels sets on a rig document (Sensor size). |
+| `lensed_frame_sensor_size(rig_json, cols, rows, out_width_mm, out_height_mm)` | Returns the sensor width and height a host's frame of cols by rows pixels sets on a rig document (Sensor size). |
 | `lensed_lens_squeeze(rig_json, out_squeeze)` | Returns the nominal squeeze of a rig document's lens (Sensor size). |
 | `lensed_lens_library(dir, dst, capacity, out_len)` | Lists the rigs of a lens folder, one line per rig, path and label separated by a tab, in the order of the Nuke node's Lens menu. |
 | `lensed_lens_menu(builtin_dir, dst, capacity, out_len)` | Lists the lenses of the installed lens packs and the user lens folder, one line per lens: reference, label, and file separated by tabs (`docs/PACKS.md`). |
@@ -67,7 +68,7 @@ The library holds the native engine (`engine/lensed-gpu`) and packs the scene wi
 | `lensed_scene_load_packed(engine, path)` | Draws a packed scene file in place of the built scene until a scene input changes. |
 | `lensed_render(engine, view)` | Packs the scene when an input changed, draws it once, and reads back the view's layers; returns the last render's layers when nothing changed (Render cache). |
 | `lensed_scene_focus_for_depth(engine, depth_mm, out_focus_mm)` | Returns the focus distance from the first surface vertex that focuses the engine's rig on a depth from the plate camera center. |
-| `lensed_scene_rig_warnings(engine, dst, capacity, out_len)` | Returns the rig warnings of the rig the engine renders with, one per line: unknown fields and a focus clamped to the closest focus (`docs/schema/motion.md`). |
+| `lensed_scene_rig_warnings(engine, dst, capacity, out_len)` | Returns the rig warnings of the rig the engine renders with, one per line: unknown fields, a focus clamped to the closest focus (`docs/schema/motion.md`), and an f-number below the lens's wide open one, with the f-number rendered (`docs/schema/iris.md`). |
 | `lensed_layer_names(engine, dst, capacity, out_len)` | Returns the names of the layers of the last render, one per line. |
 | `lensed_layer_get(engine, name, out_width, out_height, out_channels, dst, capacity)` | Returns one layer as RGB floats, rows top first; null `dst` asks for the size. |
 | `lensed_layers_release(engine)` | Drops the layers of the last render. |
@@ -142,7 +143,7 @@ A scene lights document is the dict of `lights_and_camera` in `host/py/lensed_ho
 - `lensed_scene_lights_camera` returns a focal length of 0 for a camera without one, and `LENSED_NOT_FOUND` without a camera or aperture.
 - `lensed_focus_for_depth` takes the rig document before normalization, so a `sensor.z` of `"auto"` moves with the focus; the plate camera keeps its distance in front of the sensor plane (`docs/schema/depthoffield.md`, Plate). A depth that is not finite or not positive gives 1e9.
 - `lensed_frame_focal` takes the rig document before normalization, at 550 nm in the horizontal section. The focus focal length is the lateral magnification at the focus distance times that distance from the plate camera center. A frame point x mm from the center sees an object on the plane in focus at the direction of slope x over the focus focal length. A focus at or past 1e8 mm gives the efl at that focus. The efl is the x z section's. The plate focal length is the plate camera's horizontal one, `depthOfField.plateFocalMm`, else the efl (`frame_focal` in `engine/lensed-pack/src/stages/depth_of_field.rs`).
-- The OpenFX bundle exports these, `lensed_frame_sensor_height`, and `lensed_lens_squeeze` as `LensedFocusForDepth`, `LensedFrameFocal`, `LensedFrameSensorHeight`, and `LensedLensSqueeze` for the Nuke node, which calls them through ctypes.
+- The OpenFX bundle exports these, `lensed_frame_sensor_height`, `lensed_frame_sensor_size`, and `lensed_lens_squeeze` as `LensedFocusForDepth`, `LensedFrameFocal`, `LensedFrameSensorHeight`, `LensedFrameSensorSize`, and `LensedLensSqueeze` for the Nuke node, which calls them through ctypes.
 
 | `camera.fit`, `focal_mm` | `lensed_scene_camera_sensor_width` returns |
 |---|---|
@@ -153,12 +154,15 @@ The function is `cameraSensorWidth` of `core/sensor.js`.
 
 ### Sensor size
 
-`lensed_scene_set_sensor_size` sets `sensor.height` from `sensor.width` and the frame (`frame_sensor_height` in lensed-core, `frameSensorHeight` in `core/sensor.js`, as the app does for a loaded plate):
+`lensed_scene_set_sensor_size` sets `sensor.width` and `sensor.height` from the rig's sensor and the frame (`frame_sensor_size` in lensed-core, `frameSensorSize` in `core/sensor.js`, as the app does for a loaded plate, `docs/schema/sensor.md`, Frame):
 
 | `sources.plateSqueeze` | `sensor.height` |
 |---|---|
 | `desqueezed` | `sensor.width * rows / cols * squeeze` |
 | `squeezed` | `sensor.width * rows / cols` |
+
+- With `sensor.turn` absent or true and a spherical lens, a portrait frame (rows above cols) turns the sensor: `sensor.height` is the width of the lens file's level sensor and `sensor.width` that times cols over rows. A landscape frame keeps the table above.
+- A sensor width in the rig overrides or the 3D camera patch comes with `sensor.turn` false and stays the horizontal side.
 
 - The squeeze is the lens's nominal squeeze (`nominal_squeeze`): `lens.squeeze`, the squeeze the lens is sold and desqueezed at, else the squeeze of its prescription at its zoom position without focus travel (`docs/schema/sensor.md`, lens.squeeze), and 1 for a spherical lens.
 - The sensor height does not change with the focus distance.
@@ -416,7 +420,7 @@ For each frame the plugin:
 - OpenFX 1.4 carries tile support on the instance, and the reference host library (HostSupport) defaults the instance's value to 1. Alchemist's host reads the instance.
 - The host's `abort` is polled before the render, between the engine's steps (through the view's cancel callback), and before the output is written. An aborted render returns `kOfxStatFailed` with no message.
 - An error posts a persistent message (message suite V2, else V1) and returns a failure status. A successful render clears it.
-- A successful render posts its warnings as one persistent warning in place of clearing the message, and writes each to the log: a plate that gives 64 sources or more (`kManySources`), with the count and the threshold; Depth of field Enabled with Use depth on and no depth layer connected; Focus point without a depth layer or over a point no layer covers; and each rig warning of `lensed_scene_rig_warnings` (unknown fields, a focus clamped to the closest focus, `docs/schema/motion.md`).
+- A successful render posts its warnings as one persistent warning in place of clearing the message, and writes each to the log: a plate that gives 64 sources or more (`kManySources`), with the count and the threshold; Depth of field Enabled with Use depth on and no depth layer connected; Focus point without a depth layer or over a point no layer covers; and each rig warning of `lensed_scene_rig_warnings` (unknown fields, a focus clamped to the closest focus, `docs/schema/motion.md`, an f-number below the lens's wide open one, `docs/schema/iris.md`).
 - The focus of a frame follows Focus from: the rig's Focus distance (mm), Focus (mm), the distance `lensed_scene_focus_for_depth` gives for Focus depth (mm), or for the depth under Focus point read as the app's focus picker reads it (`docs/schema/depthoffield.md`, Focus picker). It is patched as `sensor.focusDistanceMm` with `sensor.z` `"auto"`.
 - The frame f-number above 0 is patched as `iris.fNumber`, and the frame zoom at 0 and above as `lens.zoom.position` for a rig file with `lens.zoom`, each kept to its field's valid range, at the render's frame.
 - Frames may come in any order. Calls to one instance are serialized by its lock.
@@ -513,6 +517,7 @@ A rig field section's group is `section_<tab>_<section>`, lower case with spaces
 | Switch sections | `viewRows` | boolean, hidden | off | | Holds the value of a saved project, read once by the conversion of its rows. |
 | Rows version | `rowsVersion` | integer, hidden | 0 | | Holds 1 once the rows are converted. |
 | Fractions placed | `fractionsPlaced` | boolean, hidden | off | | Holds on once Position and Focus point are placed in canonical pixels or kept. |
+| Mechanism state | `mechanismState` | integer, hidden | 0 | 0 to 2 | Holds 1 while Mechanism follows the rig file and 2 while a rig override keeps it off. |
 | Frame f-number | `frameFNumber` | double, hidden, animates | 0 | 0 to 1e6 | Sets the f-number at each frame over the rig's `iris.fNumber`; 0 keeps the rig's. |
 | Frame zoom | `frameZoom` | double, hidden, animates | -1 | -1 to 1 | Sets the zoom position at each frame over the rig's `lens.zoom.position`; below 0 keeps the rig's. |
 | Barrel preset | `barrelPreset` | choice | the default rig's match | the barrel presets of `core/barrels.js`, then custom | Sets the barrel's fields and the Barrel row to a preset. |
@@ -533,6 +538,11 @@ A rig field section's group is `section_<tab>_<section>`, lower case with spaces
 #### Rig fields
 
 Each rig field of the Nuke node's tabs is a parameter named as the node's knob (`rig_<rig path, dots as underscores>`, such as `rig_iris_fNumber`), with the knob's label and tooltip. `plugins/ofx/src/lensed_fields.inc` holds them, written by `tools/nuke_panel_data.mjs` from `panel` of `plugins/nuke/lensed_rig_data.json`. `tests/nukepanel.test.js` fails when the file is out of date.
+
+- A fresh instance shows the values of the lens it opens, so Mechanism (`rig_iris_mechanism_enabled`) is on for every lens of the library (`docs/schema/iris.md`). The conversion of its rows sets Mechanism state to 1.
+- A project saved before 0.1.2 holds Mechanism state 0 with its rows converted. Create instance, instance changed, and sync private data set it once: 2 with `iris.mechanism.enabled` false added to the rig overrides while the rig file has the mechanism on and the overrides do not set it, else 1.
+- A rig file that cannot be read sets nothing yet. Until Mechanism state is set, the render uses the rig overrides it would get.
+- Another library lens chosen in Lens, a rig file set by the user, and Reset to lens remove that override and set Mechanism state to 1; Mechanism set by the user sets 1.
 
 | Field kind | Parameter |
 |---|---|
@@ -704,8 +714,8 @@ lensed.ofx.bundle/
 
 | Platform | Exported |
 |---|---|
-| Windows | `OfxGetPlugin`, `OfxGetNumberOfPlugins`, `LensedFocusForDepth`, `LensedFrameFocal`, `LensedFrameSensorHeight`, `LensedLensSqueeze`, `LensedLastError` |
-| Linux | the same seven, listed in `plugins/ofx/cmake/lensed_ofx.map` |
+| Windows | `OfxGetPlugin`, `OfxGetNumberOfPlugins`, `LensedFocusForDepth`, `LensedFrameFocal`, `LensedFrameSensorHeight`, `LensedFrameSensorSize`, `LensedLensSqueeze`, `LensedLastError` |
+| Linux | the same eight, listed in `plugins/ofx/cmake/lensed_ofx.map` |
 | macOS | `OfxGetPlugin`, `OfxGetNumberOfPlugins` |
 
 - On Linux the binary links the C++ and GCC runtimes statically and needs only the libraries of glibc, 2.28 or later in the release files; the overlay finds its OpenGL functions at run time in the OpenGL library the host has loaded, and draws nothing without one.
@@ -750,6 +760,8 @@ The test host is a minimal OpenFX host:
 - It checks that Focus (mm) keyed at two frames with Focus from on Distance, and Frame f-number keyed at two frames, render a different picture at each key and write each frame's value to the log, and that Frame zoom keyed on a rig file without `lens.zoom` changes nothing.
 - It checks that a fresh instance of a host that hands the normalized defaults over unconverted starts its manual source at 0.68, 0.62 and Focus point at 0.5, 0.5 of the frame in pixels, rendering as the same position typed in pixels, and that a converted default and a saved project with Fractions placed on keep their positions.
 - It checks the placement of the defaults without rendering (`--placement <bundle dir>` runs these checks alone): a host that holds them as floats, a host with no frame size at create instance that reports a project at a later instance changed or sync private data, the source clip's region of definition with no project size, a position other than its fraction, and a position set to its fraction after the placement.
+- It checks the iris mechanism of a project saved before 0.1.2 without rendering (`--mechanism <bundle dir> <scratch dir>` runs these checks alone): Mechanism kept off on a library lens through a sync and a reopen, then following the lens after a lens chosen, Reset to lens, a rig file set, or Mechanism switched on; a saved override and a rig file without the mechanism kept; and a rig file that is not there yet.
+- It checks that a saved project whose Mechanism state the host did not keep renders as with the override that keeps Mechanism off.
 - It checks the rig field parameters: each field of `lensed_fields.inc` with its label, tooltip, and section; a fresh instance showing its default rig; a user edit of the f-number becoming an override that changes the render; a new rig file moving the fields not edited; Reset to lens; the barrel and contamination presets and custom; and the Lens choice setting Rig file.
 - It checks that a lens reference whose pack is not installed and a lens the library lacks fail the render with their messages and write their log lines.
 - It checks that a plate encoded with sRGB and with BT.1886 gives, decoded, the beauty and ghosts sums of its linear original within 1e-4 relative, that a plate with infinite and NaN pixels renders with the infinite pixels as a source of 65504, and that every label is 22 characters or fewer.
@@ -1030,7 +1042,34 @@ An After Effects 2026 project without color management and without a linear work
 
 ### Parameters
 
-The parameters are those of the OpenFX plugin, in its groups and with its labels, names, defaults, and ranges (OpenFX plugin, Parameters), with these differences:
+The parameters are those of the OpenFX plugin, with its labels, names, defaults, and ranges (OpenFX plugin, Parameters), arranged as the Lensed node's panel in Nuke (`docs/NUKE.md`): Lens, Reset to lens, Open in Lensed, Warnings, then a group per tab of the node with a group per section.
+
+| Group | Name | Holds | Open |
+|---|---|---|---|
+| Warnings | `warningsGroup` | three rows named after the warnings (Warnings below) | yes |
+| Lensed | `tab_lensed` | Lens, Look, Sources, Layers | yes |
+| Lens | `section_lens` | Rig file, a row per view row that is not a layer (Hood, Sensor response), f-number, Zoom, Squeeze | yes |
+| Look | `section_look` | Exposure, Flare tint, Flare tint color, Output, Ghost resolution, GPU memory share | yes |
+| Sources | `section_sources` | Sources, Threshold, Gain, Add manual source, Track sources, Position, Brightness, Size | yes |
+| Layers | `layersGroup` | the layer rows in the Nuke node's order, then the invisible Switch sections | no |
+| DoF | `tab_dof` | Enabled (`depthOfField.enabled`), then Focus, Depth, Depth of field | yes |
+| Focus | `section_focus` | Focus from, Focus distance (mm) of the rig, Focus (mm), Focus depth (mm), Focus point | yes |
+| Depth | `section_depth` | Depth layer, Depth channel, Depth unit, Inverse depth, Raw depth | yes |
+| Depth of field | `section_flare_depth_of_field` | the other fields of the Depth of field section | no |
+| Source settings | `tab_sources` | Input, 3D scene, Tracking, Detection, Scene lights | no |
+| Input | `section_input` | Plate, Colorspace | no |
+| 3D scene | `section_3d_scene` | Scene lights, Camera aperture, Camera focal length, Scene unit, Lens fit | no |
+| Tracking | `trackGroup` | Retrack and the tracking parameters | no |
+| Barrel and hood | `tab_lens` | Barrel preset, then the Barrel, Mount throat, Hood, Rims, and Edge scatter sections | no |
+| Flare | `tab_flare` | the Iris, Ghosts, Starburst, Glare, Lens blur, and Render sections | no |
+| Contamination | `tab_contamination` | Preset, then Contamination settings, Front element, Rear element, Pane, Inner surface | no |
+| Sensor | `tab_sensor` | the Sensor settings, Active area, Reflection, Bloom, Halation, Noise, Grain, Highlights, Filter and mosaic, and Sensor dust sections | no |
+| Flicker | `flickerGroup` | the flicker parameters | no |
+| none | `section_flare_focus` | nothing; an empty invisible group, last | |
+
+- A rig field section's group is `section_<tab>_<section>` (OpenFX plugin, Parameters); a section named as its tab is labeled `<section> settings`.
+- The contamination section is split by the element of each field's rig path: `contamination.front`, `.rear`, `.pane`, and `.inner` in their groups (`section_contamination_front`, `_rear`, `_pane`, `_inner`), the other fields in Contamination settings (`section_contamination_contamination_settings`).
+- After Effects matches the parameters of a saved project by their ids (`PF_ParamDef` `uu.id`), which the `after-effects` crate makes from each parameter's name, so a parameter keeps its name and type wherever it sits.
 
 | OpenFX parameter | After Effects |
 |---|---|
@@ -1049,15 +1088,48 @@ The parameters are those of the OpenFX plugin, in its groups and with its labels
 | none | Open in Lensed, a button under Reset to lens (App link below) |
 | Switch sections (hidden) | Switch sections, invisible |
 | Rows version (hidden integer) | `rows` of the rig state (Rig state below) |
+| Mechanism state (hidden integer) | `mechanism` of the rig state (Rig state below) |
 | a Layers row's default, on | the default rig's own, Sensor response on |
 | none | Warnings, a group under Open in Lensed whose three rows that cannot be edited are named after the warnings of the last render (Warnings below) |
-| FG, MG, BG and their depth clips | Depth layer, a layer of the comp, and Depth channel (Red, Green, Blue, Alpha, Luminance; default Red), in the Depth layers group with Depth unit and Inverse depth (Depth layer below) |
-| Focus point (canonical coordinates) | layer pixels from the top left, default the layer's center |
-| GPU memory share in Look | after Flicker |
-| none | Raw depth, the last parameter: a checkbox, off by default (Depth layer below) |
+| FG, MG, BG and their depth clips | Depth layer, a layer of the comp, and Depth channel (Red, Green, Blue, Alpha, Luminance; default Red), in the Depth group with Depth unit, Inverse depth, and Raw depth (Depth layer below) |
+| Focus from: Rig, Distance, Depth, Point | Rig, Distance, Depth (Focus point below) |
+| Focus point (canonical coordinates), a focus source | layer pixels from the top left, default the layer's center; a picker that sets Focus depth (mm) (Focus point below) |
+| f-number and Zoom, which do not animate, and Frame f-number and Frame zoom (hidden), which animate | f-number and Zoom, which animate (Animated f-number and zoom below); no Frame f-number or Frame zoom |
+| none | Raw depth: a checkbox, off by default (Depth layer below) |
 
 - A lens label of the library shows its category and name separated by a colon.
-- Rig fields, Lens, the preset choices, Output, Sources, Track sources, Plate, Colorspace, Lens fit, Focus from, Depth channel, Depth unit, Inverse depth, Raw depth, and the tracking parameters do not animate. Focus (mm), Focus depth (mm), and Focus point animate; they are parameters of the effect, not rig fields, and the rig state does not hold them.
+- Rig fields but f-number and Zoom, Lens, the preset choices, Output, Sources, Track sources, Plate, Colorspace, Lens fit, Focus from, Depth channel, Depth unit, Inverse depth, Raw depth, GPU memory share, and the tracking parameters do not animate. Focus (mm), Focus depth (mm), and Focus point animate; they are parameters of the effect, not rig fields, and the rig state does not hold them.
+
+| Grayed out | While |
+|---|---|
+| Focus distance (mm) of the rig | Focus from is not Rig |
+| Focus (mm) | Focus from is not Distance |
+| Focus depth (mm) | Focus from is not Depth |
+| Flare tint color | Flare tint is off |
+| Position, Brightness, Size | Add manual source is off |
+| Threshold, Gain, Track sources | Sources is 3D or Manual |
+
+- The flags are set on `PF_Cmd_UPDATE_PARAMS_UI` and after each change by the user, each on a copy of its parameter passed to `PF_UpdateParamUI`.
+
+#### Focus point
+
+Focus point picks the focus: a change of it by the user reads the depth under it at the current time into Focus depth (mm) and sets Focus from to Depth.
+
+- The depth is read as a render reads it: the layer and the Depth layer checked out at the current time (`PF_CHECKOUT_PARAM`), made into the depth plate, and sampled with Plate overscan and Plate focal (mm) as the OpenFX plugin samples it (`docs/schema/depthoffield.md`, Focus picker).
+- The point is taken in full resolution layer pixels and the layer at the comp's downsample factors.
+- Focus depth (mm) with keyframes takes the depth as a keyframe at the current time.
+- Without a Depth layer, or over a point the depth does not cover, Focus depth (mm) and Focus from are unchanged and the first Warnings row reads Focus point needs depth or No depth at Focus point until the next render.
+- A project saved with Focus from on Point opens with Focus from on Depth, After Effects keeping the choice to the three the menu has, and renders its Focus depth (mm).
+
+#### Animated f-number and zoom
+
+f-number (`rig_iris_fNumber`) and Zoom (`rig_lens_zoom_position`) are rig fields that animate.
+
+- Every render sets `iris.fNumber` and `lens.zoom.position` to the parameter's value at the render time, with keyframes or without, each kept to its field's valid range, in the rig patch; the zoom only for a rig file with `lens.zoom`. A rig file written again under the same path changes them at the next sync.
+- Without keyframes a field is part of the rig state, as every rig field: an edit becomes a rig override, and a sync sets the parameter to the rig.
+- At a change by the user of any other parameter, a field without keyframes whose value differs from the rig state's becomes a rig override, as an edit of it does. The control's value after its keyframes are removed is kept this way.
+- The plugin leaves a field with keyframes alone: an edit of it writes no rig override, and the sync after any change, a Lens choice, a Rig file, and Reset to lens do not set it. Keyframes are counted with `PF_GetKeyframeCount`.
+- Open in Lensed sends the f-number and zoom of the current frame, in the rig patch of the frame. An accepted answer whose f-number or zoom the app changed sets the field with keyframes to it, a keyframe at the current time.
 
 #### Depth layer
 
@@ -1091,15 +1163,17 @@ A frame the effect cannot draw for a reason the user can fix passes the layer th
 
 #### Warnings
 
-- A render writes its warnings to the debug log and keeps them for the Warnings rows: Depth of field Enabled with Use depth on and no Depth layer, Focus point without a depth layer or over a point it does not cover, and each rig warning of `lensed_scene_rig_warnings`.
+- A render writes its warnings to the debug log and keeps them for the Warnings rows: Depth of field Enabled with Use depth on and no Depth layer, and each rig warning of `lensed_scene_rig_warnings`.
+- A pick of Focus point that finds no depth puts its warning first in the rows, until the next render.
 - The rows take their names on `PF_Cmd_UPDATE_PARAMS_UI` and after each change by the user, each name set on a copy of its parameter passed to `PF_UpdateParamUI`.
+- A row after the first that holds no warning is hidden, with the hidden flag of its stream (`AEGP_SetDynamicStreamFlag`) under the AEGP plugin id the effect registers at global setup.
 - A render whose warnings differ from the last render's sets `PF_OutFlag_REFRESH_UI`.
 
 | Rows, in this order | Name |
 |---|---|
 | a missing lens (Frames not drawn) | from the rig state, without a render |
 | a Lens choice restored on another entry than the rig's lens | Renders <file> |
-| the last render's warnings, or the reason it did not draw | a warning shortened to the 31 bytes a name holds (No depth layer, Focus clamped to <mm> mm, Unknown: <field>) |
+| the last render's warnings, or the reason it did not draw | a warning shortened to the 31 bytes a name holds (No depth layer, Rendered at f/<n>, Focus clamped to <mm> mm, Unknown: <field>) |
 | more than three | the third row reads <n> more warnings |
 | none | the first row reads None |
 
@@ -1108,13 +1182,15 @@ A frame the effect cannot draw for a reason the user can fix passes the layer th
 
 #### Rig state
 
-The instance's sequence data holds the rig state, saved with the project: the rig file (a path under the plugin's lens library, a pack or user reference of `docs/PACKS.md`, or an absolute path), the rig overrides (a JSON merge patch of rig fields), the scene lights file, the Retrack count, and `rows`, the version of the rows' conversion.
+The instance's sequence data holds the rig state, saved with the project: the rig file (a path under the plugin's lens library, a pack or user reference of `docs/PACKS.md`, or an absolute path), the rig overrides (a JSON merge patch of rig fields), the scene lights file, the Retrack count, `rows`, the version of the rows' conversion, and `mechanism`, the Mechanism state of the OpenFX plugin (0 saved before 0.1.2, 1 follows the rig file, 2 kept off by a rig override).
 
-- A new instance (`PF_Cmd_SEQUENCE_SETUP`) has `rows` 1 and the first look: its rig file is `FIRST_LOOK.lens` (`FIRST_LOOK_LENS`, `start_rig`), or `DEFAULT_RIG` (`dgauss.50mm.json`) when the lens library lacks it, its rows start at their defaults, and the rig overrides switch on each row of `FIRST_LOOK.rowsOn` that rig has off.
+- A new instance (`PF_Cmd_SEQUENCE_SETUP`) has `rows` 1, `mechanism` 1, and the first look: its rig file is `FIRST_LOOK.lens` (`FIRST_LOOK_LENS`, `start_rig`), or `DEFAULT_RIG` (`dgauss.50mm.json`) when the lens library lacks it, its rows start at their defaults, and the rig overrides switch on each row of `FIRST_LOOK.rowsOn` that rig has off.
 - The parameters' defaults, the Lens choice's included, are those of that rig. A rig state that names no rig file renders `DEFAULT_RIG`.
 - A reference is resolved at each render (`lensed_lens_resolve`); a pack that is not installed passes the layer through (Frames not drawn).
 - The Lens choice lists the lens packs installed when After Effects started.
 - A render reads the lens from the rig file of the rig state, never from the Lens choice. A Lens choice restored on another entry than the rig's lens (a lens menu of another size) names the lens in the first Warnings row (Renders <file>) until the next change of a parameter sets the choice again.
+- A rig state with `mechanism` 0, as a project saved before 0.1.2 holds, is set when the sequence data is read (`PF_Cmd_SEQUENCE_RESETUP`) and at a change by the user: 2 with `iris.mechanism.enabled` false added to the rig overrides while the rig file has the mechanism on and the overrides do not set it on, else 1. A rig file that does not read sets nothing yet.
+- Mechanism of a project saved before 0.1.2 shows off, as it renders.
 - A rig state with `rows` 0 is converted at the next change by the user, by the rules of the OpenFX plugin (OpenFX plugin, Layers rows); until then the render sends the rows as the conversion sets them.
 
 | Change by the user (`PF_Cmd_USER_CHANGED_PARAM`) | The plugin |
@@ -1124,15 +1200,20 @@ The instance's sequence data holds the rig state, saved with the project: the ri
 | Lens, a library lens | sets the rig file to that lens: its path under the lens library, or its reference for a lens of a lens pack or the user lens folder (`lensed_lens_menu`) |
 | Lens, Custom rig file... | opens the file dialog and sets the rig file to the chosen file |
 | Rig file | opens the file dialog and sets the rig file to the chosen file |
-| Reset to lens | clears the rig overrides |
+| another rig file by Lens or Rig file | removes the override that keeps Mechanism off and sets `mechanism` to 1 |
+| Reset to lens | clears the rig overrides and sets `mechanism` to 1 |
+| Mechanism | removes the override that keeps Mechanism off and sets `mechanism` to 1, then merges the field |
 | Open in Lensed | opens the effect in the app and applies its answer (App link below) |
 | Barrel preset, Preset | merge the preset as the OpenFX plugin does (OpenFX plugin, Rig fields) |
 | a Layers row | writes its effect's switches as the OpenFX plugin does (OpenFX plugin, Layers rows) |
 | Sources set to Manual | sets Add manual source on |
 | Retrack | forgets the tracked frames and counts the press |
+| Focus point | sets Focus depth (mm) to the depth under it and Focus from to Depth (Focus point above) |
 
-- After every change but Retrack and Scene lights the plugin sets every rig field, Lens, the two preset choices, Sensor response, and Contamination to the rig (`lensed_rig_field_values`, `lensed_rig_rows_on`).
+- After every change but Retrack and Scene lights the plugin sets every rig field, Lens, the two preset choices, Sensor response, and Contamination to the rig (`lensed_rig_field_values`, `lensed_rig_rows_on`), f-number and Zoom with keyframes excepted (Animated f-number and zoom above).
+- Rig overrides stay through a Lens choice or a Rig file: an f-number or zoom set on one lens is the next lens's too, until Reset to lens.
 - A change of the rig state asks After Effects to render again (`PF_OutFlag_FORCE_RERENDER`).
+- Every copy of an instance's sequence data, the render thread's included, holds its id and shares its engine and its warnings; the setdown of the last live copy releases them.
 - A script's `setValue` on a parameter arrives as a user change.
 
 #### App link
@@ -1145,7 +1226,7 @@ Open in Lensed opens the effect's frame, lens, and look in the Lensed app, and a
 | the rig | merges the rig file, the rig overrides, the rig patch, and the view rows of the frame (`lensed_ffi::state::merged_rig`), then sets `sources.mode`, `sources.threshold`, `sources.gain`, `sources.track.enabled`, `render.exposure`, `render.flareTint`, and `render.ghostScale` from the parameters |
 | the plate | writes the layer as a 32 bit float EXR, in the linear space the engine takes it in |
 | the depth layer | writes the Depth layer as a 32 bit float EXR, this layer's RGBA with the depth in mm in `depth.Z`, and names it in `inputs.depth`; without a Depth layer the scene has none |
-| the link file | writes the scene with the rig, the plate, the scene schema's default manual emitter switched as Add manual source, the Layers rows as the app's layer rows (a gain in stops), and a link block: host `After Effects`, node `lensed`, the project path, the frame, the Sources choice, and the manual source in plate pixels from the bottom left |
+| the link file | writes the scene with the rig, the plate, the scene schema's default manual emitter switched as Add manual source, the Layers rows as the app's layer rows (a gain in stops), and a link block: host `After Effects`, node `lensed`, the project path, the frame, the Sources choice, the manual source in plate pixels from the bottom left, and the layer's pixel aspect |
 | the app | starts it with `--link <link file>`, or opens the link on a running server in the default browser |
 | the wait | shows a window with Stop waiting, and reads the return file a few times a second |
 
@@ -1176,7 +1257,7 @@ Open in Lensed opens the effect's frame, lens, and look in the Lensed app, and a
 
 | From an accepted scene | The plugin sets |
 |---|---|
-| the rig, when `link.lensEdited` | the rig file to a new `.rig.json` beside the link files, and the rig overrides to none |
+| the rig, when `link.lensEdited` | the rig file to a new `.rig.json` beside the link files, the rig overrides to none, and `mechanism` to 1 |
 | `view.exposure`, else `render.exposure` | Exposure |
 | `sources.threshold`, `sources.gain` | Threshold, Gain |
 | `render.ghostScale`, when `link.ghostScaleEdited` | Ghost resolution |
@@ -1192,6 +1273,7 @@ Open in Lensed opens the effect's frame, lens, and look in the Lensed app, and a
 
 - Sources, Output, and Colorspace keep their values.
 - A parameter with keyframes takes the value at the current time.
+- The app draws the manual source as the effect renders it, a source on the frame with no disk of its own (`docs/SCENE.md`, Host links).
 - The link is built for Windows; on another system the button reports that it is not available.
 #### Tracking
 
@@ -1200,7 +1282,7 @@ Open in Lensed opens the effect's frame, lens, and look in the Lensed app, and a
 
 ### Debug log
 
-With the `LENSED_AE_LOG` environment variable naming a file, the plugin appends one line to it per global setup, parameter setup, engine creation, user change, rig state change, `PF_Cmd_UPDATE_PARAMS_UI`, setting of the Warnings rows (each name and the result of `PF_UpdateParamUI`), and frame not drawn, and per render the frame, the layer size and depth, the plate's sum and peak, the number of sources, the tracked and carried sources with the three largest, the frames read for tracking, the sum of the output, the time taken, and that time split into the wait for the engine, the parameters and rig, the plate copy, the engine, and the output copy.
+With the `LENSED_AE_LOG` environment variable naming a file, the plugin appends one line to it per global setup, parameter setup, engine creation, `PF_Cmd_SEQUENCE_SETUP` (the instance's id), `PF_Cmd_SEQUENCE_RESETUP` (the id and the copies of its sequence data alive), `PF_Cmd_SEQUENCE_SETDOWN` (the id, the copies, and whether the engine is released), Mechanism state set on a saved project, user change, rig state change, `PF_Cmd_UPDATE_PARAMS_UI`, setting of the Warnings rows (each name and the result of `PF_UpdateParamUI`), and frame not drawn, and per render the frame, the layer size and depth, the plate's sum and peak, the number of sources, the tracked and carried sources with the three largest, the frames read for tracking, the sum of the output, the time taken, and that time split into the wait for the engine, the parameters and rig, the plate copy, the engine, and the output copy.
 A rig file that changes adds one line with its warnings: the fields the build does not know and the file's recorded writer (`docs/ARCHITECTURE.md`, Schema version).
 With `LENSED_PROFILE` also set, each render adds a line listing the engine stages that took longest.
 
@@ -1269,10 +1351,10 @@ The app link, pressed in the After Effects 2026 interface on Windows, with the a
 | the app's window closed | the wait ended and no parameter changed |
 | Stop waiting | the wait ended with the app left open |
 
-- After a lens change in the app the manual source comes back at the pixel its direction images to through the new rig: Position 130, 317 and Size 2 came back as -49.6, 446.5 and 3.9 from a 35 mm rig to a 47 mm rig.
 
 Not checked:
 
+- The manual source in the app against the effect's render, and its Position and Size after a lens change in the app.
 - The app link through a running server and a browser, with 3D sources, and with a plate read at less than full resolution.
 - The Effects and Presets panel, the Effect Controls panel layout, and the buttons that open a file dialog (Rig file, Lens Custom rig file..., Scene lights).
 - Reset to lens and Retrack, which a script cannot press.

@@ -86,7 +86,7 @@ pub const P_DEPTH_LAYER: Pk = Pk("depthLayer");
 pub const P_DEPTH_CHANNEL: Pk = Pk("depthChannel");
 pub const P_DEPTH_UNIT: Pk = Pk("depthUnit");
 pub const P_DEPTH_INVERSE: Pk = Pk("depthInverse");
-// Whether the depth channel is taken as After Effects hands it over, without the curve of Colorspace undone; the last parameter.
+// Whether the depth channel is taken as After Effects hands it over, without the curve of Colorspace undone.
 pub const P_DEPTH_RAW: Pk = Pk("depthRaw");
 pub const P_FOCUS_FROM: Pk = Pk("focusFrom");
 pub const P_FOCUS_DISTANCE: Pk = Pk("focusDistance");
@@ -101,15 +101,14 @@ pub const DEPTH_CHANNEL_LABELS: [&str; 5] = ["Red", "Green", "Blue", "Alpha", "L
 pub const DEPTH_UNIT_LABELS: [&str; 5] = ["mm", "cm", "m", "in", "ft"];
 pub const DEPTH_UNIT_MM: [f64; 5] = [1.0, 10.0, 1000.0, 25.4, 304.8];
 pub const DEPTH_UNIT_DEFAULT: usize = 2;
-// Choices of the focus source, as kFocusFromLabels of the OpenFX plugin.
-pub const FOCUS_FROM_LABELS: [&str; 4] = ["Rig", "Distance", "Depth", "Point"];
+// Choices of the focus source, the first three of kFocusFromLabels of the OpenFX plugin: Focus point is a picker that writes Focus depth (mm), not a source.
+pub const FOCUS_FROM_LABELS: [&str; 3] = ["Rig", "Distance", "Depth"];
 pub const FOCUS_RIG: i32 = 0;
 pub const FOCUS_DISTANCE: i32 = 1;
 pub const FOCUS_DEPTH: i32 = 2;
-pub const FOCUS_POINT: i32 = 3;
 // The largest focus distance the focus controls hold, which stands for infinity.
 pub const FOCUS_INFINITY_MM: f64 = 1e9;
-// The share of GPU memory the engine may use (lensed_engine_set_memory_share), added after every parameter of its time, with the default and range of the OpenFX plugin's (kMemoryShareDefault).
+// The share of GPU memory the engine may use (lensed_engine_set_memory_share), with the default and range of the OpenFX plugin's (kMemoryShareDefault).
 pub const P_MEMORY_SHARE: Pk = Pk("memoryShare");
 pub const MEMORY_SHARE_DEFAULT: f64 = 0.7;
 pub const MEMORY_SHARE_MIN: f64 = 0.2;
@@ -416,7 +415,7 @@ pub fn match_preset(presets: &[RigPreset], conditions: &[RigPresetCondition], va
 // The version of the layer rows' conversion a rig state holds once its rows are converted (params::convert_rows); 0 before it.
 pub const ROWS_VERSION: u32 = 1;
 
-// The rig state saved in the project: the rig file (a path under the lens library, a pack or user reference, or an absolute path), the rig overrides (a JSON merge patch of rig fields), the scene lights file, the Retrack count, and the version of the rows' conversion.
+// The rig state saved in the project: the rig file (a path under the lens library, a pack or user reference, or an absolute path), the rig overrides (a JSON merge patch of rig fields), the scene lights file, the Retrack count, the version of the rows' conversion, and the Mechanism state.
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, PartialOrd, Debug)]
 pub struct RigDoc {
     #[serde(default)]
@@ -430,6 +429,9 @@ pub struct RigDoc {
     // 0 for a saved project from before the rows switched the rig sections, whose rows are converted at the next change of a parameter.
     #[serde(default)]
     pub rows: u32,
+    // The Mechanism state (params::keep_mechanism): 0 for a saved project from before 0.1.2, 1 while Mechanism follows the rig file, 2 while a rig override keeps it off.
+    #[serde(default)]
+    pub mechanism: u32,
 }
 
 impl RigDoc {
@@ -564,6 +566,53 @@ pub fn drop_slot(id: u64) {
     engines().lock().unwrap().remove(&id);
 }
 
+// The number of sequence data copies of each instance id alive in the process: After Effects copies an instance's sequence data for its render thread (flatten, then PF_Cmd_SEQUENCE_RESETUP), and each copy holds the instance's id.
+fn holder_counts() -> &'static Mutex<std::collections::HashMap<u64, usize>> {
+    static H: OnceLock<Mutex<std::collections::HashMap<u64, usize>>> = OnceLock::new();
+    H.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+// The number of sequence data copies of an instance id alive in the process.
+pub fn holders(id: u64) -> usize {
+    holder_counts().lock().map(|h| h.get(&id).copied().unwrap_or(0)).unwrap_or(0)
+}
+
+// A sequence data copy's hold on its id, counted in holder_counts while the copy lives; id 0 is not counted.
+#[derive(Default)]
+pub struct Hold(u64);
+
+impl Hold {
+    pub fn new(id: u64) -> Hold {
+        if id != 0
+            && let Ok(mut h) = holder_counts().lock()
+        {
+            *h.entry(id).or_insert(0) += 1;
+        }
+        Hold(id)
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        if self.0 == 0 {
+            return;
+        }
+        if let Ok(mut h) = holder_counts().lock()
+            && let Some(n) = h.get_mut(&self.0)
+        {
+            *n -= 1;
+            if *n == 0 {
+                h.remove(&self.0);
+            }
+        }
+    }
+}
+
+// Whether the setdown of one sequence data copy releases the instance's engine and warnings: only the last copy of its id does.
+pub fn releases_slot(copies: usize) -> bool {
+    copies <= 1
+}
+
 fn new_id() -> u64 {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
@@ -573,19 +622,27 @@ fn new_id() -> u64 {
 
 // ---- Effect ----
 
+// The effect's match name, as the PiPL in build.rs states it.
+pub const MATCH_NAME: &str = "org.lensed.lens";
+
+// The id After Effects gave the effect for its AEGP suites at global setup (AEGP_RegisterWithAEGP).
+pub static AEGP_ID: OnceLock<ae::aegp::PluginId> = OnceLock::new();
+
 #[derive(Default)]
 struct Plugin {}
 
-// The sequence data of an effect instance, saved with the project: the id of its engine and the rig state.
+// The sequence data of an effect instance, saved with the project: the id of its engine and the rig state, and the copy's hold on the id.
 #[derive(Serialize, Deserialize)]
 struct Instance {
     id: u64,
     doc: RigDoc,
+    #[serde(skip)]
+    hold: Hold,
 }
 
 impl Default for Instance {
     fn default() -> Self {
-        Instance { id: 0, doc: RigDoc { rig: DEFAULT_RIG.to_string(), ..Default::default() } }
+        Instance { id: 0, doc: RigDoc { rig: DEFAULT_RIG.to_string(), ..Default::default() }, hold: Hold::default() }
     }
 }
 
@@ -620,6 +677,12 @@ impl AdobePluginGlobal for Plugin {
                 }
                 let g = globals();
                 debug_log(|| format!("global setup: resources {}, {} lenses, {} layers", g.resources, g.library.len(), g.layers.len()));
+                // The AEGP plugin id hides and shows parameters through their streams (params::show_warning_rows); without one every Warnings row shows.
+                let id = ae::aegp::suites::Utility::new().and_then(|u| u.register_with_aegp(MATCH_NAME));
+                debug_log(|| format!("aegp id: {id:?}"));
+                if let Ok(id) = id {
+                    let _ = AEGP_ID.set(id);
+                }
             }
             _ => {}
         }
@@ -638,10 +701,15 @@ impl AdobePluginInstance for Instance {
     fn unflatten(version: u16, bytes: &[u8]) -> Result<Self, Error> {
         let id = bytes.get(0..8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).unwrap_or(0);
         let mut inst = Instance { id: if id == 0 { new_id() } else { id }, ..Default::default() };
+        inst.hold = Hold::new(inst.id);
         if version >= 2
             && let Ok(doc) = serde_json::from_slice::<RigDoc>(&bytes[bytes.len().min(8)..])
         {
             inst.doc = doc;
+        }
+        // A project saved before 0.1.2 keeps the iris mechanism off.
+        if params::keep_mechanism(&mut inst.doc) {
+            debug_log(|| format!("saved project: mechanism state {}", inst.doc.mechanism));
         }
         Ok(inst)
     }
@@ -655,13 +723,24 @@ impl AdobePluginInstance for Instance {
             ae::Command::SequenceSetup => {
                 // A new instance: it opens the first look's lens (start_rig), its rows start at their defaults, the lens's sections and the first look's rows, whose rig switches it writes.
                 self.id = new_id();
+                self.hold = Hold::new(self.id);
+                debug_log(|| format!("sequence setup: id {}", self.id));
                 if self.doc.rig == DEFAULT_RIG {
                     self.doc.rig = start_rig(&lenses_dir()).to_string();
                 }
                 params::first_look(&mut self.doc);
             }
+            ae::Command::SequenceResetup => {
+                debug_log(|| format!("sequence resetup: id {}, {} copies", self.id, holders(self.id)));
+            }
             ae::Command::SequenceSetdown => {
-                drop_slot(self.id);
+                // A copy of the sequence data, such as the render thread's, shares the instance's engine and warnings, which the setdown of the last copy releases.
+                let copies = holders(self.id);
+                let release = releases_slot(copies);
+                debug_log(|| format!("sequence setdown: id {}, {copies} copies, engine {}", self.id, if release { "released" } else { "kept" }));
+                if release {
+                    drop_slot(self.id);
+                }
             }
             ae::Command::SmartPreRender { extra } => {
                 let depth_index = plugin.params.index(P_DEPTH_LAYER).map(|i| i as i32);
@@ -669,7 +748,8 @@ impl AdobePluginInstance for Instance {
             }
             ae::Command::UpdateParamsUi => {
                 debug_log(|| "update params ui".to_string());
-                params::show_warnings(self.id, plugin.params, &self.doc);
+                params::show_warnings(self.id, plugin.params, &self.doc, plugin.in_data);
+                params::show_enables(plugin.params);
             }
             ae::Command::SmartRender { extra } => {
                 let in_data = plugin.in_data;
@@ -703,8 +783,15 @@ impl AdobePluginInstance for Instance {
                 let key = plugin.params.type_at(param_index);
                 debug_log(|| format!("changed {key:?}"));
                 let before = self.doc.clone();
+                // A saved project whose rig file did not read when it was opened keeps the iris mechanism off once it reads.
+                params::keep_mechanism(&mut self.doc);
                 // A saved project's rows are converted at its first change, keeping the user's own edit.
                 params::convert_rows(&mut self.doc, plugin.params, Some(key));
+                params::adopt_animated(plugin.params, &mut self.doc, key);
+                // Focus point picks the focus depth.
+                if key == P_FOCUS_POINT {
+                    params::pick_focus(self.id, &self.doc, plugin.params, plugin.in_data);
+                }
                 if key == P_OPEN_APP {
                     // The button hands the frame and the look to the app and waits for its answer; what stops it is said in a message, not raised as an error.
                     if let Err(message) = link::open_in_app(self.id, &mut self.doc, plugin.params, plugin.in_data) {
@@ -727,7 +814,8 @@ impl AdobePluginInstance for Instance {
                     s.warnings.clear();
                     s.skipped = false;
                 }
-                params::show_warnings(self.id, plugin.params, &self.doc);
+                params::show_warnings(self.id, plugin.params, &self.doc, plugin.in_data);
+                params::show_enables(plugin.params);
             }
             _ => {}
         }
@@ -736,3 +824,61 @@ impl AdobePluginInstance for Instance {
 }
 
 mod render;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rig_state_bytes(id: u64, json: &str) -> Vec<u8> {
+        let mut bytes = id.to_le_bytes().to_vec();
+        bytes.extend(json.as_bytes());
+        bytes
+    }
+
+    fn mechanism(doc: &RigDoc) -> String {
+        values_of(&doc.rig_text(), &doc.overrides, &[params::MECHANISM_PATH]).unwrap().remove(0)
+    }
+
+    // A project saved by 0.1.1 opens with Mechanism kept off and its id; saved and opened again it keeps that, and a new instance's state survives the round trip.
+    #[test]
+    fn a_saved_project_reopens_with_its_mechanism_state() {
+        let rig = format!("{}/../../lenses/dgauss.50mm.json", env!("CARGO_MANIFEST_DIR")).replace('\\', "/");
+        let old = serde_json::json!({"rig": rig, "overrides": "{\"iris\":{\"fNumber\":8}}", "sceneLights": "", "epoch": 0, "rows": 1}).to_string();
+        let inst = Instance::unflatten(2, &rig_state_bytes(77, &old)).unwrap();
+        assert_eq!((inst.id, inst.doc.mechanism), (77, params::MECHANISM_KEPT_OFF));
+        assert_eq!(mechanism(&inst.doc), "false");
+        let (version, bytes) = inst.flatten().unwrap();
+        let again = Instance::unflatten(version, &bytes).unwrap();
+        assert!(again.doc == inst.doc && again.id == 77);
+
+        let mut doc = RigDoc { rig: rig.clone(), ..Default::default() };
+        params::first_look(&mut doc);
+        let new = Instance { id: 78, doc, hold: Hold::new(78) };
+        let (version, bytes) = new.flatten().unwrap();
+        let again = Instance::unflatten(version, &bytes).unwrap();
+        assert_eq!((again.doc.mechanism, mechanism(&again.doc).as_str()), (params::MECHANISM_FOLLOWS, "true"));
+    }
+
+    // Each sequence data copy holds its id while it lives; the setdown of a copy releases the engine and warnings only when no other copy of the id lives.
+    #[test]
+    fn the_engine_outlives_the_setdown_of_a_copy() {
+        let id = 0x5eed_0001;
+        let bytes = Instance { id, doc: RigDoc::default(), hold: Hold::default() }.flatten().unwrap().1;
+        assert_eq!(holders(id), 0);
+        let ui = Instance::unflatten(2, &bytes).unwrap();
+        let render = Instance::unflatten(2, &bytes).unwrap();
+        assert_eq!((ui.id, render.id, holders(id)), (id, id, 2));
+        slot(id).lock().unwrap().warnings = vec!["kept".to_string()];
+        // The render thread's copy is set down while the instance's own copy lives.
+        assert!(!releases_slot(holders(id)));
+        drop(render);
+        assert_eq!(slot(id).lock().unwrap().warnings, vec!["kept".to_string()]);
+        // The instance's own copy is the last.
+        assert!(releases_slot(holders(id)));
+        drop(ui);
+        assert_eq!(holders(id), 0);
+        drop(Hold::new(0));
+        assert_eq!(holders(0), 0);
+        drop_slot(id);
+    }
+}

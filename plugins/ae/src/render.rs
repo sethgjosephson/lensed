@@ -10,7 +10,7 @@ pub struct Plate {
     pub top: i32,
 }
 
-fn ratio(r: ae::RationalScale) -> f64 {
+pub(crate) fn ratio(r: ae::RationalScale) -> f64 {
     let v: f64 = r.into();
     if v.is_finite() && v > 0.0 { v } else { 1.0 }
 }
@@ -450,15 +450,15 @@ pub fn smart_render(id: u64, doc: &RigDoc, in_data: InData, params: &mut ae::Par
     result
 }
 
-// Reads the layer, the depth layer, and the parameters at the current time into the effect's slot as a render does, without drawing, for the app link (link.rs).
-// The slot's last render can be of another frame, or gone: After Effects shows cached frames without calling the effect.
-pub fn load_frame(id: u64, doc: &RigDoc, in_data: InData, params: &mut ae::Parameters<Pk>) -> Result<(), Failure> {
+// Checks out the layer and the Depth layer (its parameter at `depth_index`) at the current time outside a render, and hands them to `f`.
+// No lock is held during the checkouts: After Effects may call the effect for another frame on another thread while one runs.
+fn with_current_layers<R>(in_data: InData, depth_index: Option<usize>, f: impl FnOnce(&Layer, Option<&Layer>) -> Result<R, Failure>) -> Result<R, Failure> {
     let layer_at = |index: i32| ae::ParamDef::checkout(in_data, index, in_data.current_time(), in_data.time_step(), in_data.time_scale(), None);
     let unread = |e: Error| Failure::Error(format!("the layer could not be read ({e:?})"));
     let source_param = layer_at(0).map_err(unread)?;
     let source_def = source_param.as_layer().map_err(unread)?;
     let Some(source) = source_def.value() else { return Err(Failure::Skip("the layer has no picture at this time".to_string())) };
-    let depth_param = match params.index(P_DEPTH_LAYER) {
+    let depth_param = match depth_index {
         Some(i) => Some(layer_at(i as i32).map_err(|e| Failure::Error(format!("the depth layer could not be read ({e:?})")))?),
         None => None,
     };
@@ -468,7 +468,92 @@ pub fn load_frame(id: u64, doc: &RigDoc, in_data: InData, params: &mut ae::Param
         let size = |l: &Layer| format!("{} by {} at {} bpc", l.width(), l.height(), l.bit_depth());
         format!("load: time {} step {}, layer {}, depth layer {}", in_data.current_time(), in_data.time_step(), size(&source), depth.as_ref().map(size).unwrap_or("none".to_string()))
     });
-    draw(id, doc, in_data, params, &source, depth.as_ref(), None, Plate::default(), Instant::now())
+    f(&source, depth.as_ref())
+}
+
+// Reads the layer, the depth layer, and the parameters at the current time into the effect's slot as a render does, without drawing, for the app link (link.rs).
+// The slot's last render can be of another frame, or gone: After Effects shows cached frames without calling the effect.
+pub fn load_frame(id: u64, doc: &RigDoc, in_data: InData, params: &mut ae::Parameters<Pk>) -> Result<(), Failure> {
+    let depth_index = params.index(P_DEPTH_LAYER);
+    with_current_layers(in_data, depth_index, |source, depth| draw(id, doc, in_data, params, source, depth, None, Plate::default(), Instant::now()))
+}
+
+// What a pick of Focus point found: the depth in mm under it, no Depth layer, or a point no depth covers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pick {
+    Depth(f64),
+    NoLayer,
+    Uncovered,
+}
+
+// A point parameter's value outside a render as shares of a layer of `size` pixels from its top left.
+// Outside a render the value is in full resolution layer pixels, and a layer checked out at the current time arrives at the downsample factors `ds`, as the app link takes the manual source (link.rs, build_scene).
+pub fn point_share((x, y): (f64, f64), ds: (f64, f64), (w, h): (usize, usize)) -> (f64, f64) {
+    (x * ds.0 / w.max(1) as f64, y * ds.1 / h.max(1) as f64)
+}
+
+// Reads the depth under Focus point at the current time as a render reads it: the layer and the Depth layer at that time made into the depth plate, sampled as sample_depth samples it.
+pub fn pick_depth(doc: &RigDoc, in_data: InData, params: &ae::Parameters<Pk>) -> Result<Pick, Failure> {
+    let read = depth_read(params);
+    let point = point_at(params, P_FOCUS_POINT);
+    let ds = (ratio(in_data.downsample_x()), ratio(in_data.downsample_y()));
+    let rig_text = doc.rig_text();
+    let values = rig_values(&rig_text, &doc.overrides, "depthOfField.plateOverscan\ndepthOfField.plateFocalMm");
+    let overscan = values.first().and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+    let plate_focal = values.get(1).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+    with_current_layers(in_data, params.index(P_DEPTH_LAYER), |source, depth| {
+        let Some(depth) = depth else { return Ok(Pick::NoLayer) };
+        let Some((rgba, mm)) = depth_plate(source, depth, read.channel, read.transfer, read.depth_transfer, read.unit_mm, read.inverse) else {
+            return Err(Failure::Skip("the depth layer's pixel format is not 8, 16, or 32 bit".to_string()));
+        };
+        let size = (source.width(), source.height());
+        let (u, v) = point_share(point, ds, size);
+        let found = sample_depth(&rgba, &mm, size, u, v, overscan, plate_focal, &rig_text);
+        debug_log(|| format!("pick: point {point:?}, downsample {ds:?}, layer {size:?}, in_data {} by {}, at {u:.4} {v:.4}, depth {found:?} mm", in_data.width(), in_data.height()));
+        Ok(match found {
+            Some(d) => Pick::Depth(d),
+            None => Pick::Uncovered,
+        })
+    })
+}
+
+// The valid range of a rig field's parameter, or the whole line when the table lacks the path.
+fn field_range(path: &str) -> (f64, f64) {
+    RIG_FIELDS.iter().find(|f| f.path == path).map(|f| (f.min[0], f.max[0])).unwrap_or((f64::MIN, f64::MAX))
+}
+
+// The members the f-number and zoom of a frame add to the rig patch, each kept to its field's valid range: the zoom only for a rig file with lens.zoom; empty for neither.
+pub fn frame_patch(fnumber: Option<f64>, zoom: Option<f64>, has_zoom: bool) -> String {
+    let mut out = String::new();
+    if let Some(fnumber) = fnumber.filter(|v| v.is_finite()) {
+        let (lo, hi) = field_range(crate::params::FNUMBER_PATH);
+        out.push_str(&format!(",\"iris\":{{\"fNumber\":{}}}", json_double(fnumber.clamp(lo, hi))));
+    }
+    if let Some(zoom) = zoom.filter(|v| v.is_finite() && has_zoom) {
+        let (lo, hi) = field_range(crate::params::ZOOM_PATH);
+        out.push_str(&format!(",\"lens\":{{\"zoom\":{{\"position\":{}}}}}", json_double(zoom.clamp(lo, hi))));
+    }
+    out
+}
+
+// How the Depth layer's channel is read into mm: the channel, the layer's transfer, the depth's transfer (linear with Raw depth), the mm per unit, and Inverse depth.
+struct DepthRead {
+    channel: i32,
+    transfer: Transfer,
+    depth_transfer: Transfer,
+    unit_mm: f64,
+    inverse: bool,
+}
+
+fn depth_read(params: &ae::Parameters<Pk>) -> DepthRead {
+    let transfer = transfer_of(popup_at(params, P_COLORSPACE));
+    DepthRead {
+        channel: popup_at(params, P_DEPTH_CHANNEL),
+        transfer,
+        depth_transfer: if check_at(params, P_DEPTH_RAW) { Transfer::Linear } else { transfer },
+        unit_mm: DEPTH_UNIT_MM[(popup_at(params, P_DEPTH_UNIT).max(0) as usize).min(DEPTH_UNIT_MM.len() - 1)],
+        inverse: check_at(params, P_DEPTH_INVERSE),
+    }
 }
 
 // Draws the frame into the output; without an output it stops once the slot holds the frame's inputs.
@@ -654,9 +739,9 @@ fn draw(
     // The depth plate: this layer's pixels with the chosen channel of the depth layer as their depth; a plate the engine holds already is not set again.
     let mut warnings: Vec<String> = Vec::new();
     if let Some(dl) = depth_layer {
-        let unit_mm = DEPTH_UNIT_MM[(popup_at(params, P_DEPTH_UNIT).max(0) as usize).min(DEPTH_UNIT_MM.len() - 1)];
-        let depth_transfer = if check_at(params, P_DEPTH_RAW) { Transfer::Linear } else { transfer };
-        let Some((rgba, mm)) = depth_plate(source, dl, popup_at(params, P_DEPTH_CHANNEL), transfer, depth_transfer, unit_mm, check_at(params, P_DEPTH_INVERSE)) else {
+        let read = depth_read(params);
+        let unit_mm = read.unit_mm;
+        let Some((rgba, mm)) = depth_plate(source, dl, read.channel, read.transfer, read.depth_transfer, unit_mm, read.inverse) else {
             return Err(Failure::Skip("the depth layer's pixel format is not 8, 16, or 32 bit".to_string()));
         };
         let same = s.depth_set && s.depth_size == (w, h) && s.depth_colorspace == colorspace && same_bits(&s.depth_rgba, &rgba) && same_bits(&s.depth_mm, &mm);
@@ -684,7 +769,7 @@ fn draw(
         s.depth_mm = Vec::new();
     }
 
-    // The focus of this frame: the rig's, Focus (mm), the distance that focuses on Focus depth (mm), or on the depth under Focus point (lensed_scene_focus_for_depth).
+    // The focus of this frame: the rig's, Focus (mm), or the distance that focuses on Focus depth (mm) (lensed_scene_focus_for_depth).
     let mut focus_mm: Option<f64> = None;
     let focus_from = popup_at(params, P_FOCUS_FROM);
     let mut focus_depth: Option<f64> = None;
@@ -692,20 +777,6 @@ fn draw(
         focus_mm = Some(float_at(params, P_FOCUS_DISTANCE).clamp(1e-6, FOCUS_INFINITY_MM));
     } else if focus_from == FOCUS_DEPTH {
         focus_depth = Some(float_at(params, P_FOCUS_DEPTH));
-    } else if focus_from == FOCUS_POINT {
-        if !s.depth_set {
-            warnings.push("Focus point needs a depth layer; the rig's focus distance is used".to_string());
-        } else {
-            let (x, y) = point_at(params, P_FOCUS_POINT);
-            let (u, v) = ((x - plate_origin.left as f64) / w as f64, (y - plate_origin.top as f64) / h as f64);
-            let values = rig_values(&s.rig_text, &doc.overrides, "depthOfField.plateOverscan\ndepthOfField.plateFocalMm");
-            let overscan = values.first().and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
-            let plate_focal = values.get(1).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
-            focus_depth = sample_depth(&s.depth_rgba, &s.depth_mm, s.depth_size, u, v, overscan, plate_focal, &s.rig_text);
-            if focus_depth.is_none() {
-                warnings.push("no depth layer covers Focus point; the rig's focus distance is used".to_string());
-            }
-        }
     }
     if let Some(depth) = focus_depth {
         let mut f = 0.0;
@@ -714,7 +785,7 @@ fn draw(
     }
     if let Some(f) = focus_mm {
         debug_log(|| {
-            format!("focus frame {early_frame}: from {}, depth {:?} mm, focus {f} mm", FOCUS_FROM_LABELS[(focus_from.max(0) as usize).min(3)], focus_depth)
+            format!("focus frame {early_frame}: from {}, depth {:?} mm, focus {f} mm", FOCUS_FROM_LABELS[(focus_from.max(0) as usize).min(FOCUS_FROM_LABELS.len() - 1)], focus_depth)
         });
     }
 
@@ -747,12 +818,12 @@ fn draw(
         s.patch.clear();
         s.lens_fit = camera_fit as i32;
     }
-    // The sensor: the width from a 3D camera's aperture, and the focus of this frame with the sensor plane automatic, as setting the focus makes it.
+    // The sensor: the width from a 3D camera's aperture, which is the camera's horizontal one and does not turn with a portrait frame, and the focus of this frame with the sensor plane automatic, as setting the focus makes it.
     let mut sensor = Vec::new();
     if aperture_mm > 0.0 {
         let mut width = 0.0;
         check!(lf::lensed_scene_camera_sensor_width(e, aperture_mm, focal_mm, &mut width), "camera aperture");
-        sensor.push(format!("\"width\":{}", json_double(width)));
+        sensor.push(format!("\"width\":{},\"turn\":false", json_double(width)));
     }
     if let Some(f) = focus_mm {
         sensor.push(format!("\"focusDistanceMm\":{},\"z\":\"auto\"", json_double(f)));
@@ -778,6 +849,14 @@ fn draw(
         patch.push_str(&format!(",\"camera\":{{{}}}", camera.join(",")));
     }
     patch.push_str(&format!(",\"flicker\":{{{flicker}}}"));
+    // The f-number and the zoom position of this frame from their parameters at the render time, keyframes or not, so the render shows what the controls show; the zoom only for a rig file with lens.zoom.
+    let has_zoom = rig_values(&s.rig_text, &doc.overrides, "lens.zoom.gaps").first().is_some_and(|v| v != "null" && !v.is_empty());
+    let frame_value = |path: &str| RIG_FIELDS.iter().find(|f| f.path == path).map(|f| float_at(params, Pk(f.name)));
+    let animated = frame_patch(frame_value(crate::params::FNUMBER_PATH), frame_value(crate::params::ZOOM_PATH), has_zoom);
+    if !animated.is_empty() {
+        debug_log(|| format!("animated frame {early_frame}: {animated}"));
+        patch.push_str(&animated);
+    }
     let patch = format!("{{{patch}}}");
     if s.patch != patch {
         let c = cstring(&patch);
@@ -1070,6 +1149,44 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_point_outside_a_render_is_a_share_of_the_layer() {
+        assert_eq!(point_share((960.0, 540.0), (1.0, 1.0), (1920, 1080)), (0.5, 0.5));
+        // At half resolution the layer arrives at half size and the point stays in full resolution pixels.
+        assert_eq!(point_share((480.0, 270.0), (0.5, 0.5), (960, 540)), (0.25, 0.25));
+        assert_eq!(point_share((0.0, 1080.0), (0.25, 0.25), (480, 270)), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_picked_depth_is_the_median_under_the_point() {
+        // A 4 by 2 plate: alpha 1 but the last pixel, depths 1000 to 8000 mm.
+        let mut rgba = vec![1.0f32; 4 * 2 * 4];
+        rgba[7 * 4 + 3] = 0.0;
+        let mm: Vec<f32> = (1..=8).map(|i| i as f32 * 1000.0).collect();
+        assert_eq!(sample_depth(&rgba, &mm, (4, 2), 0.1, 0.1, 0.0, 0.0, ""), Some(2000.0));
+        assert_eq!(sample_depth(&rgba, &mm, (4, 2), 0.9, 0.9, 0.0, 0.0, ""), None);
+        assert_eq!(sample_depth(&rgba, &mm, (4, 2), 1.2, 0.5, 0.0, 0.0, ""), None);
+        // An overscan of 0.5 puts the frame in the middle half of the plate.
+        assert_eq!(sample_depth(&rgba, &mm, (4, 2), 0.0, 0.0, 0.5, 0.0, ""), Some(3000.0));
+    }
+
+    #[test]
+    fn animated_f_number_and_zoom_patch_the_rig_at_each_frame() {
+        // Parameters without keyframes add nothing: the rig state renders.
+        assert_eq!(frame_patch(None, None, true), "");
+        assert_eq!(frame_patch(Some(2.8), None, true), r#","iris":{"fNumber":2.8}"#);
+        assert_eq!(frame_patch(None, Some(0.0), true), r#","lens":{"zoom":{"position":0}}"#);
+        // A rig file without lens.zoom ignores the zoom, and a value past the field's range is kept to it.
+        assert_eq!(frame_patch(None, Some(0.25), false), "");
+        assert_eq!(frame_patch(Some(4.0), Some(1.5), true), r#","iris":{"fNumber":4},"lens":{"zoom":{"position":1}}"#);
+        assert_eq!(frame_patch(Some(0.0), None, true), r#","iris":{"fNumber":0.000000001}"#);
+        assert_eq!(frame_patch(Some(f64::NAN), Some(f64::INFINITY), true), "");
+        // The patch merges into the render's patch as members of one object.
+        let patch: serde_json::Value = serde_json::from_str(&format!("{{\"render\":{{}}{}}}", frame_patch(Some(5.6), Some(0.5), true))).unwrap();
+        assert_eq!(patch["iris"]["fNumber"], 5.6);
+        assert_eq!(patch["lens"]["zoom"]["position"], 0.5);
+    }
 
     #[test]
     fn a_raw_depth_value_is_read_as_stored() {

@@ -165,6 +165,7 @@ fn build_scene(doc: &RigDoc, params: &ae::Parameters<Pk>, in_data: &InData, r: &
         "manualPx": manual_px,
         "sources": LINK_SOURCES[choice],
         "lookOn": true,
+        "pixelAspect": crate::render::ratio(in_data.pixel_aspect_ratio()),
     });
     if reads_scene(choice as i32) {
         let lights = std::fs::read_to_string(&doc.scene_lights).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
@@ -271,8 +272,9 @@ fn apply_return(scene: &Value, sent: &Value, doc: &mut RigDoc, params: &mut ae::
         && lens_edited
     {
         doc.rig = write_rig_file(folder, stem, rig)?;
-        // The app's rig was the rig file with the overrides and the section switches in it, so the new rig file holds them.
+        // The app's rig was the rig file with the overrides and the section switches in it, so the new rig file holds them, and its Mechanism is followed.
         doc.overrides.clear();
+        doc.mechanism = crate::params::MECHANISM_FOLLOWS;
     }
     let empty = Value::Null;
     let rig = rig.unwrap_or(&empty);
@@ -307,6 +309,13 @@ fn apply_return(scene: &Value, sent: &Value, doc: &mut RigDoc, params: &mut ae::
     if let Some(v) = edited_number(sent_rig, rig, "/sensor/focusDistanceMm").filter(|_| popup_value(params, P_FOCUS_FROM) != FOCUS_RIG) {
         set_popup(params, P_FOCUS_FROM, FOCUS_DISTANCE);
         set_float(params, P_FOCUS_DISTANCE, v.clamp(1e-6, FOCUS_INFINITY_MM));
+    }
+    // An f-number or zoom changed in the app goes to its parameter when it has keyframes, as a keyframe at the current time; without keyframes the new rig file holds it.
+    for (path, pointer) in [(params::FNUMBER_PATH, "/iris/fNumber"), (params::ZOOM_PATH, "/lens/zoom/position")] {
+        let Some(f) = RIG_FIELDS.iter().find(|f| f.path == path) else { continue };
+        if let Some(v) = edited_number(sent_rig, rig, pointer).filter(|_| params::keyed(params, Pk(f.name))) {
+            set_float(params, Pk(f.name), (v * f.factor).clamp(f.min[0], f.max[0]));
+        }
     }
     if let Some(v) = edited_number(sent_rig, rig, "/camera/sceneUnitToMm").filter(|v| *v > 0.0 && float_value(params, P_SCENE_UNIT) > 0.0) {
         set_float(params, P_SCENE_UNIT, v);

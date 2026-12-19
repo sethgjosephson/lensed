@@ -6,6 +6,7 @@
 // lensed_ofx_testhost --many <bundle dir> <instances> <width> <height> <rig files> <out dir> renders many instances, one plate each, and records times and memory (many).
 // lensed_ofx_testhost --job <bundle dir> <job file> runs the directives of a job file on one instance: the source, the depth layer clips, parameters, and renders written to raw files (job).
 // lensed_ofx_testhost --placement <bundle dir> checks the placement of the default positions without rendering (placement).
+// lensed_ofx_testhost --mechanism <bundle dir> <scratch dir> checks the iris mechanism of a project saved before 0.1.2 without rendering (mechanismChecks).
 
 #include <algorithm>
 #include <array>
@@ -808,6 +809,178 @@ int placement(const std::vector<std::string> &argv) {
     return gFailures ? 1 : 0;
 }
 
+// Checks the iris mechanism of a project saved before 0.1.2 (keepMechanism) on instances it never renders.
+// Such a project holds Mechanism state 0 with its rows converted (Rows version 1), on a library lens whose file sets iris.mechanism.enabled true.
+// `scratch` is a folder the checks write a rig file without the mechanism to.
+void mechanismChecks(Plugin &plugin, Effect &desc, const std::string &scratch) {
+    const std::string kOff = "\"mechanism\":{\"enabled\":false}";
+    auto changed = [&](Effect &e, const char *name, const char *reason) {
+        PropSet in;
+        in.at(kOfxPropType, Prop::String).s = {kOfxTypeParameter};
+        in.at(kOfxPropName, Prop::String).s = {name};
+        in.at(kOfxPropChangeReason, Prop::String).s = {reason};
+        in.at(kOfxPropTime, Prop::Double).d = {0.0};
+        in.at(kOfxImageEffectPropRenderScale, Prop::Double).d = {1.0, 1.0};
+        const OfxStatus s = plugin.call(kOfxActionInstanceChanged, &e, &in);
+        return s == kOfxStatOK || s == kOfxStatReplyDefault;
+    };
+    auto edit = [&](Effect &e, const char *name) { return changed(e, name, kOfxChangeUserEdited); };
+    auto state = [&](Effect &e) { return paramOf(e, "mechanismState")->i; };
+    auto overrides = [&](Effect &e) { return paramOf(e, "rigOverrides")->s; };
+    auto mechanism = [&](Effect &e) { return paramOf(e, "rig_iris_mechanism_enabled")->i; };
+    Effect *previous = gInstance;
+    {
+        const Param *marker = paramOf(desc, "mechanismState");
+        const Prop *secret = marker ? marker->props.find(kOfxParamPropSecret) : nullptr;
+        const Prop *def = marker ? marker->props.find(kOfxParamPropDefault) : nullptr;
+        expect(secret && secret->i[0] == 1 && def && def->i[0] == 0, "Mechanism state is hidden and defaults to 0");
+    }
+    // The parameters a project saved before 0.1.2 holds: a library lens, its rows converted, its positions placed, the first look's overrides, and Mechanism as that version showed it.
+    const std::string savedOverrides = "{\"sensor\":{\"highlights\":{\"enabled\":true},\"mosaic\":{\"enabled\":true},\"olpf\":{\"enabled\":true}}}";
+    auto saved = [&](Effect &e, const std::string &rigFile, const std::string &ov) {
+        gInstance = &e;
+        instantiate(desc, e);
+        if (!rigFile.empty()) paramOf(e, "rigFile")->s = rigFile;
+        paramOf(e, "rigOverrides")->s = ov;
+        paramOf(e, "rowsVersion")->i = 1;
+        paramOf(e, "fractionsPlaced")->i = 1;
+        paramOf(e, "rig_iris_mechanism_enabled")->i = 0;
+        return plugin.call(kOfxActionCreateInstance, &e) == kOfxStatOK;
+    };
+    // A save and a reopen: a new instance that holds every parameter value of `e`.
+    auto reopen = [&](Effect &e, Effect &again) {
+        gInstance = &again;
+        instantiate(desc, again);
+        for (const std::string &name : e.params.order) {
+            Param *from = e.params.params[name].get(), *to = again.params.params[name].get();
+            to->i = from->i, to->d = from->d, to->d2 = from->d2, to->d3 = from->d3, to->s = from->s;
+        }
+        return plugin.call(kOfxActionCreateInstance, &again) == kOfxStatOK;
+    };
+    auto destroy = [&](Effect &e) { expect(plugin.call(kOfxActionDestroyInstance, &e) == kOfxStatOK, "destroy the instance"); };
+    // A new instance: Mechanism follows its lens file, with no override of its own.
+    {
+        Effect e;
+        gInstance = &e;
+        instantiate(desc, e);
+        expect(plugin.call(kOfxActionCreateInstance, &e) == kOfxStatOK, "create a new instance");
+        expect(state(e) == 1 && mechanism(e) == 1 && overrides(e).find("mechanism") == std::string::npos, "a new instance's Mechanism follows its lens, on");
+        Effect again;
+        expect(reopen(e, again) && state(again) == 1 && mechanism(again) == 1, "a new instance saved and reopened keeps Mechanism on");
+        destroy(again);
+        destroy(e);
+    }
+    // A saved project: a rig override keeps Mechanism off, the saved overrides stay, and Rotation and Roundness stay as saved.
+    {
+        Effect e;
+        expect(saved(e, "", savedOverrides), "create an instance of a project saved before 0.1.2");
+        std::printf("     saved project rig overrides %s\n", overrides(e).c_str());
+        expect(state(e) == 2 && mechanism(e) == 0, "a saved project keeps Mechanism off");
+        expect(overrides(e) == "{\"iris\":{" + kOff + "},\"sensor\":{\"highlights\":{\"enabled\":true},\"mosaic\":{\"enabled\":true},\"olpf\":{\"enabled\":true}}}", "the saved project's overrides gain Mechanism off and keep their own");
+        const Param *roundness = paramOf(e, "rig_iris_roundness");
+        const Prop *def = paramOf(desc, "rig_iris_roundness")->props.find(kOfxParamPropDefault);
+        expect(def && roundness->d == def->d[0], "the saved project's Roundness is its lens file's");
+        expect(plugin.call(kOfxActionSyncPrivateData, &e) == kOfxStatOK && changed(e, "exposure", kOfxChangePluginEdited) && state(e) == 2 && mechanism(e) == 0, "a sync and a change keep Mechanism off");
+        Effect again;
+        expect(reopen(e, again) && state(again) == 2 && mechanism(again) == 0 && overrides(again) == overrides(e), "the saved project saved and reopened keeps Mechanism off");
+        destroy(again);
+        // A lens the user chooses lets Mechanism follow its lens file.
+        const Prop *options = paramOf(e, "lens")->props.find(kOfxParamPropChoiceOption);
+        const int other = paramOf(e, "lens")->i == 0 ? 1 : 0;
+        expect(options && (int)options->s.size() > 2, "the Lens choice lists library lenses");
+        paramOf(e, "lens")->i = other;
+        expect(edit(e, "lens") && state(e) == 1 && mechanism(e) == 1, "a lens chosen lets Mechanism follow its lens, on");
+        expect(overrides(e) == savedOverrides, "a lens chosen drops the override that kept Mechanism off and keeps the others");
+        destroy(e);
+    }
+    // Reset to lens and a rig file the user sets let Mechanism follow the lens file.
+    for (const char *action : {"resetToLens", "rigFile"}) {
+        Effect e;
+        expect(saved(e, "", savedOverrides) && state(e) == 2, std::string("create a saved project for ") + action);
+        expect(edit(e, action) && state(e) == 1 && mechanism(e) == 1 && overrides(e).find("mechanism") == std::string::npos, std::string(action) + " lets Mechanism follow its lens, on");
+        destroy(e);
+    }
+    // Mechanism switched on by the user is the user's: it stays on when reopened, and off again by the user it stays off over a lens chosen.
+    {
+        Effect e;
+        expect(saved(e, "", savedOverrides) && state(e) == 2, "create a saved project to switch Mechanism on");
+        paramOf(e, "rig_iris_mechanism_enabled")->i = 1;
+        expect(edit(e, "rig_iris_mechanism_enabled") && state(e) == 1 && mechanism(e) == 1, "Mechanism switched on by the user is on");
+        Effect again;
+        expect(reopen(e, again) && state(again) == 1 && mechanism(again) == 1, "Mechanism switched on stays on when reopened");
+        destroy(again);
+        paramOf(e, "rig_iris_mechanism_enabled")->i = 0;
+        expect(edit(e, "rig_iris_mechanism_enabled") && mechanism(e) == 0, "Mechanism switched off by the user is off");
+        paramOf(e, "lens")->i = paramOf(e, "lens")->i == 0 ? 1 : 0;
+        expect(edit(e, "lens") && mechanism(e) == 0 && overrides(e).find(kOff) != std::string::npos, "the user's Mechanism off stays over a lens chosen");
+        destroy(e);
+    }
+    // A saved project whose overrides switch Mechanism on, and one whose rig file has no mechanism, follow it without a new override.
+    {
+        Effect e;
+        const std::string on = "{\"iris\":{\"mechanism\":{\"enabled\":true}}}";
+        expect(saved(e, "", on) && state(e) == 1 && mechanism(e) == 1 && overrides(e) == on, "a saved project that switched Mechanism on keeps it on");
+        destroy(e);
+    }
+    {
+        const std::string path = scratch + "/rig_without_mechanism.json";
+        {
+            std::ofstream f(path, std::ios::binary | std::ios::trunc);
+            f << "{\"iris\":{\"blades\":6,\"fNumber\":4}}";
+        }
+        Effect e;
+        expect(saved(e, path, "") && state(e) == 1 && mechanism(e) == 0 && overrides(e).empty(), "a saved project on a rig file without the mechanism follows it, off, with no override");
+        destroy(e);
+        std::remove(path.c_str());
+    }
+    // A saved project whose rig file is not on this machine decides once the file is there.
+    {
+        const std::string path = scratch + "/rig_not_yet_here.json";
+        std::remove(path.c_str());
+        Effect e;
+        expect(saved(e, path, "") && state(e) == 0 && overrides(e).empty(), "a saved project without its rig file decides nothing");
+        {
+            std::ofstream f(path, std::ios::binary | std::ios::trunc);
+            f << "{\"iris\":{\"blades\":6,\"mechanism\":{\"enabled\":true}}}";
+        }
+        expect(plugin.call(kOfxActionSyncPrivateData, &e) == kOfxStatOK && state(e) == 2 && overrides(e) == "{\"iris\":{" + kOff + "}}", "once its rig file is there the saved project keeps Mechanism off");
+        destroy(e);
+        std::remove(path.c_str());
+    }
+    gInstance = previous;
+}
+
+// Mechanism mode: lensed_ofx_testhost --mechanism <bundle dir> <scratch dir>
+// Loads and describes the plugin and runs mechanismChecks; it renders nothing.
+int mechanismMode(const std::vector<std::string> &argv) {
+    if (argv.size() < 4) {
+        std::fprintf(stderr, "usage: lensed_ofx_testhost --mechanism <bundle dir> <scratch dir>\n");
+        return 2;
+    }
+    std::string binary = argv[2] + "/Contents/" + kArchDir + "/lensed.ofx";
+    Module module = openModule(binary);
+    if (!module) return 1;
+    auto getPlugin = reinterpret_cast<OfxPlugin *(*)(int)>(symbol(module, "OfxGetPlugin"));
+    if (!getPlugin) return 1;
+    Plugin plugin{getPlugin(0)};
+    gHostProps.at(kOfxPropName, Prop::String).s = {"org.lensed.testhost"};
+    gHostProps.at(kOfxPropLabel, Prop::String).s = {"lensed test host"};
+    gHostProps.at(kOfxImageEffectHostPropIsBackground, Prop::Int).i = {1};
+    plugin.p->setHost(&gHost);
+    Effect desc;
+    PropSet ctx;
+    ctx.at(kOfxImageEffectPropContext, Prop::String).s = {kOfxImageEffectContextFilter};
+    if (plugin.call(kOfxActionLoad, nullptr) != kOfxStatOK || plugin.call(kOfxActionDescribe, &desc) != kOfxStatOK ||
+        plugin.call(kOfxImageEffectActionDescribeInContext, &desc, &ctx) != kOfxStatOK) {
+        std::fprintf(stderr, "the plugin did not load\n");
+        return 1;
+    }
+    mechanismChecks(plugin, desc, argv[3]);
+    plugin.call(kOfxActionUnload, nullptr);
+    std::printf(gFailures ? "test host: %d failures\n" : "test host: ok\n", gFailures);
+    return gFailures ? 1 : 0;
+}
+
 // Many instances mode: lensed_ofx_testhost --many <bundle dir> <instances> <width> <height> <rig files, comma separated> <out dir>
 // Creates the instances, each on its own synthetic plate of three discs and one rig of the list in turn, renders every instance three times (cold; unchanged; with Exposure moved by 1e-4 stops), and prints one line per phase with the seconds and the process memory.
 // Writes <out dir>/host.pid at the start, and <out dir>/outputs/<k>.raw (width, height, then RGBA float32 rows bottom first) of each instance's cold render and <out dir>/phases.csv at the end.
@@ -1235,6 +1408,7 @@ int run(int argc, const std::vector<std::string> &argv) {
     if (argc > 1 && argv[1] == "--many") return many(argv);
     if (argc > 1 && argv[1] == "--job") return job(argv);
     if (argc > 1 && argv[1] == "--placement") return placement(argv);
+    if (argc > 1 && argv[1] == "--mechanism") return mechanismMode(argv);
     if (argc < 7) {
         std::fprintf(stderr, "usage: lensed_ofx_testhost <bundle dir> <discs.raw> <rig.json> <threshold> <frame> <reference beauty sum>\n");
         return 2;
@@ -1347,6 +1521,8 @@ int run(int argc, const std::vector<std::string> &argv) {
     // The instance is a saved project from before the rows switched the rig sections: Sources on Plate, no manual source, Switch sections off, its rows not converted.
     paramOf(inst, "sources")->i = choiceIndex(inst, "sources", "Plate");
     paramOf(inst, "light")->i = 0;
+    // Its Mechanism follows the rig file, as in a project saved by 0.1.2, so it renders as lensed render of the rig does.
+    paramOf(inst, "mechanismState")->i = 1;
     Clip &src = *inst.clips[kOfxImageEffectSimpleSourceClipName];
     Clip &out = *inst.clips[kOfxImageEffectOutputClipName];
     src.width = out.width = (int)w;
@@ -1387,6 +1563,22 @@ int run(int argc, const std::vector<std::string> &argv) {
     std::printf("     beauty sum %.6f, lensed render %.6f, relative difference %.3e, %lld ms\n", beauty, reference, rel(beauty, reference), (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
     expect(rel(beauty, reference) <= kTolerance, "beauty sum matches lensed render within 1e-4");
     expect(liveImages(inst) == 0, "every fetched image is released");
+    // A project saved before 0.1.2 on a host that kept none of keepMechanism's sets renders with the mechanism off, as the rig override it is to get renders.
+    {
+        paramOf(inst, "mechanismState")->i = 0;
+        expect(renderFrame(plugin, inst, frame) == kOfxStatOK, "render a saved project before Mechanism state is set");
+        const double unset = outputSum(out);
+        paramOf(inst, "mechanismState")->i = 2;
+        paramOf(inst, "rigOverrides")->s = "{\"iris\":{\"mechanism\":{\"enabled\":false}}}";
+        expect(renderFrame(plugin, inst, frame) == kOfxStatOK, "render the saved project with Mechanism kept off");
+        const double keptOff = outputSum(out);
+        std::printf("     beauty with Mechanism unset %.6f, kept off %.6f, on %.6f\n", unset, keptOff, beauty);
+        expect(rel(unset, keptOff) <= kTolerance, "a saved project renders with Mechanism off before Mechanism state is set");
+        expect(rel(keptOff, beauty) > kTolerance, "Mechanism off changes the disc rig's render");
+        paramOf(inst, "mechanismState")->i = 1;
+        paramOf(inst, "rigOverrides")->s = "";
+        expect(renderFrame(plugin, inst, frame) == kOfxStatOK && rel(outputSum(out), beauty) <= kTolerance, "Mechanism following the rig file renders as before");
+    }
     {
         // Another memory share for the frame that fits at both: the output is the same, bit for bit.
         const std::vector<float> atDefault = out.pixels;
@@ -1828,6 +2020,11 @@ int run(int argc, const std::vector<std::string> &argv) {
             gInstance = &inst;
         }
         placementChecks(plugin, desc);
+        {
+            const size_t slash = raw.find_last_of("/\\");
+            mechanismChecks(plugin, desc, slash == std::string::npos ? std::string(".") : raw.substr(0, slash));
+        }
+        gInstance = &inst;
     }
     // A saved project the host did not let convert renders its rows as the conversion sets them, and the conversion, run by the next change, renders the same.
     for (int sections = 0; sections < 2; sections++) {

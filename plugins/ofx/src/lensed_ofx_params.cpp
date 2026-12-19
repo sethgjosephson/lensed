@@ -788,6 +788,12 @@ OfxStatus describeInContext(OfxImageEffectHandle effect, OfxPropertySetHandle in
     p = defineParam(set, kOfxParamTypeDouble, kParamFrameZoom, "Frame zoom", "Sets the zoom position at each frame over the rig's lens.zoom.position; below 0 keeps the rig's.");
     doubleRange(p, -1.0, -1.0, 1.0, -1.0, 1.0);
     gProp->propSetInt(p, kOfxParamPropSecret, 0, 1);
+
+    // The Mechanism state marker, hidden: a new instance sets it to 1 as its rows are converted, and keepMechanism sets it once on a saved project that holds 0.
+    p = defineParam(set, kOfxParamTypeInteger, kParamMechanismState, "Mechanism state", "Holds whether Mechanism follows the rig file: 0 unset, 1 follows, 2 kept off by a rig override.");
+    gProp->propSetInt(p, kOfxParamPropDefault, 0, kMechanismUnset);
+    gProp->propSetInt(p, kOfxParamPropSecret, 0, 1);
+    gProp->propSetInt(p, kOfxParamPropAnimates, 0, 0);
     return kOfxStatOK;
 }
 
@@ -819,6 +825,7 @@ void syncRig(OfxImageEffectHandle effect, Instance &inst) {
             gParam->paramSetValue(param(effect, kParamRig), resolved.c_str());
         }
     }
+    keepMechanism(effect, inst);
     std::vector<std::string> values;
     const std::string text = rigText(effect);
     if (!fieldValues(text, stringParam(effect, kParamRigOverrides), values)) return;
@@ -1030,12 +1037,56 @@ void placeFractionDefaults(OfxImageEffectHandle effect, Instance &inst) {
     if (gParam->paramSetValue(marker, 1) != kOfxStatOK) debugLog("the host refused to set %s", kParamFractionsPlaced);
 }
 
+bool freshInstance(OfxImageEffectHandle effect) {
+    return intParam(effect, kParamViewRows) == 0 && stringParam(effect, kParamRigOverrides).empty() && intParam(effect, kParamSources) == (kFirstLookPlate ? kSourcesPlate : kSourcesManual) &&
+           intParam(effect, kParamLight) == kFirstLookManual;
+}
+
+bool mechanismOffOverrides(const std::string &rigText, const std::string &overrides, std::string &out) {
+    std::string rendered, own;
+    if (!ffiText([&](char *dst, size_t cap, size_t *len) { return lensed_rig_field_values(rigText.c_str(), overrides.c_str(), kMechanismPath, dst, cap, len); }, rendered) || rendered != "true") return false;
+    // An override of the mechanism's own, on, is the user's and stays.
+    if (ffiText([&](char *dst, size_t cap, size_t *len) { return lensed_rig_field_values("", overrides.c_str(), kMechanismPath, dst, cap, len); }, own) && own == "true") return false;
+    const std::string patch = patchOf(kMechanismPath, "false");
+    return ffiText([&](char *dst, size_t cap, size_t *len) { return lensed_rig_overrides_merge(rigText.c_str(), overrides.c_str(), patch.c_str(), dst, cap, len); }, out);
+}
+
+bool mechanismUnsetOnSaved(OfxImageEffectHandle effect) {
+    if (!param(effect, kParamMechanismState) || intParam(effect, kParamMechanismState) != kMechanismUnset) return false;
+    return intParam(effect, kParamRowsVersion) >= kRowsVersion || !freshInstance(effect);
+}
+
+void keepMechanism(OfxImageEffectHandle effect, Instance &inst) {
+    // An instance whose rows are not converted yet is decided by the conversion (convertRows), which marks a new instance.
+    if (!mechanismUnsetOnSaved(effect) || intParam(effect, kParamRowsVersion) < kRowsVersion) return;
+    std::string text;
+    // A rig file that is not on this machine decides nothing yet.
+    if (!readFile(stringParam(effect, kParamRig), text)) return;
+    std::string merged;
+    const bool keep = mechanismOffOverrides(text, stringParam(effect, kParamRigOverrides), merged);
+    Syncing guard(inst);
+    if (keep && gParam->paramSetValue(param(effect, kParamRigOverrides), merged.c_str()) != kOfxStatOK) return;
+    if (gParam->paramSetValue(param(effect, kParamMechanismState), keep ? kMechanismKeptOff : kMechanismFollows) != kOfxStatOK) {
+        debugLog("the host refused to set %s", kParamMechanismState);
+        return;
+    }
+    debugLog("saved project: mechanism %s", keep ? "kept off by a rig override" : "follows the rig file");
+}
+
+void followMechanism(OfxImageEffectHandle effect, Instance &inst) {
+    if (!param(effect, kParamMechanismState)) return;
+    const int state = intParam(effect, kParamMechanismState);
+    if (state == kMechanismFollows) return;
+    if (state == kMechanismKeptOff) mergeOverrides(effect, inst, patchOf(kMechanismPath, "null"));
+    setIntParam(effect, inst, kParamMechanismState, kMechanismFollows);
+}
+
 void convertRows(OfxImageEffectHandle effect, Instance &inst, const char *keep) {
     if (intParam(effect, kParamRowsVersion) >= kRowsVersion) return;
     const std::string overrides = stringParam(effect, kParamRigOverrides);
     const bool switchSections = intParam(effect, kParamViewRows) != 0;
     // A new instance holds the first look's sources and no rig overrides; a saved project that holds the same is read as new.
-    const bool fresh = !switchSections && overrides.empty() && intParam(effect, kParamSources) == (kFirstLookPlate ? kSourcesPlate : kSourcesManual) && intParam(effect, kParamLight) == kFirstLookManual;
+    const bool fresh = freshInstance(effect);
     // A new instance on the default rig opens the first look's lens when the library holds it; its rows then start as that lens has its sections.
     const std::string startLens = lensesDir() + "/" + kFirstLookLens;
     std::string startText;
@@ -1058,6 +1109,8 @@ void convertRows(OfxImageEffectHandle effect, Instance &inst, const char *keep) 
         const int k = rowIndex(gViewRows[i]);
         if (!rows[i] && k >= 0 && on[(size_t)k] && (gViewRows[i] == "sensorResponse" || gViewRows[i] == "contamination")) switchRow(effect, inst, gViewRows[i], false);
     }
+    // A new instance's Mechanism follows the rig file; a saved project's is decided by keepMechanism once its rows are converted.
+    if (fresh && param(effect, kParamMechanismState) && intParam(effect, kParamMechanismState) == kMechanismUnset) setIntParam(effect, inst, kParamMechanismState, kMechanismFollows);
     setIntParam(effect, inst, kParamRowsVersion, kRowsVersion);
     if (!fresh) return;
     // The first look switches its rows on over the lens's own, writing what switching each on writes.
@@ -1140,7 +1193,10 @@ OfxStatus instanceChanged(OfxImageEffectHandle effect, OfxPropertySetHandle inAr
     convertRows(effect, *inst, user ? name : nullptr);
     // Positions still at their default fractions are placed once the host gives a frame size.
     placeFractionDefaults(effect, *inst);
+    // A saved project from before 0.1.2 keeps the mechanism off (keepMechanism); a rig file or lens the user chooses lets it follow the rig file.
+    keepMechanism(effect, *inst);
     if (std::strcmp(name, kParamRig) == 0 || std::strcmp(name, kParamRigOverrides) == 0) {
+        if (user && std::strcmp(name, kParamRig) == 0) followMechanism(effect, *inst);
         syncRig(effect, *inst);
         return kOfxStatOK;
     }
@@ -1148,6 +1204,7 @@ OfxStatus instanceChanged(OfxImageEffectHandle effect, OfxPropertySetHandle inAr
         // A library lens chosen sets the rig file; Custom rig file... keeps the rig file, and the sync points the choice back at its lens when it is the library's.
         const int i = intParam(effect, kParamLens);
         if (user && i >= 0 && i < (int)gLibrary.size()) {
+            followMechanism(effect, *inst);
             const std::string path = gLibrary[(size_t)i].path;
             if (normalizedPath(stringParam(effect, kParamRig)) != normalizedPath(path)) {
                 Syncing guard(*inst);
@@ -1162,6 +1219,7 @@ OfxStatus instanceChanged(OfxImageEffectHandle effect, OfxPropertySetHandle inAr
             Syncing guard(*inst);
             gParam->paramSetValue(param(effect, kParamRigOverrides), "");
         }
+        followMechanism(effect, *inst);
         syncRig(effect, *inst);
         return kOfxStatOK;
     }
@@ -1192,6 +1250,8 @@ OfxStatus instanceChanged(OfxImageEffectHandle effect, OfxPropertySetHandle inAr
     for (int i = 0; i < kRigFieldCount; i++) {
         if (std::strcmp(name, kRigFields[i].name) != 0) continue;
         fieldEdited(effect, *inst, kRigFields[i]);
+        // Mechanism set by the user is the user's from now on.
+        if (std::strcmp(kRigFields[i].path, kMechanismPath) == 0) setIntParam(effect, *inst, kParamMechanismState, kMechanismFollows);
         syncRig(effect, *inst);
         return kOfxStatOK;
     }

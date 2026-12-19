@@ -35,6 +35,8 @@ fn rig_at(fx: &Value, f_number: f64, patch: Value) -> Rig {
         raw["iris"] = json!({});
     }
     raw["iris"]["fNumber"] = json!(f_number);
+    // The fixture's values were recorded with the iris iris.fNumber sets, without the lens file's iris mechanism.
+    raw["iris"]["mechanism"] = json!({ "enabled": false });
     if raw.get("sensor").is_none() {
         raw["sensor"] = json!({});
     }

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   HOST_SOURCES, hostSourceKind, hostRigMode, hostBlock, emittedSources, hostLightRows, hostUsdBody, hostUsdKey, usdSummary, skippedReasons, hostTitle, hostReadsPlate, hostReadsScene,
-  hostManualFromPixels, hostManualToPixels,
+  hostManualFromPixels, hostManualToPixels, manualEntryEmitter, hostManualSourceEmitter,
 } from '../host/web/panes/hostSources.js';
 import { normalizeRig } from '../core/rig.js';
 import { platePixelEmitter } from '../core/sources.js';
@@ -184,4 +184,89 @@ test("a host's manual pixel is the emitter the plugin makes of it, and goes back
   const rig = normalizeRig(JSON.parse(readFileSync(new URL('../lenses/dgauss.50mm.json', import.meta.url), 'utf8')));
   // A host that sends no size leaves the manual source's size as it is.
   assert.equal('sizeDeg' in hostManualFromPixels(rig, { col: 640, row: 720, cols, rows, sizePx: 0 }), false);
+});
+
+test('the host block says where its choices are set and names the plate choice', async () => {
+  const { hostSetOn, plateSqueezeLabel } = await import('../host/web/panes/hostSources.js');
+  assert.equal(hostSetOn('Nuke'), 'Plate is set on the node.');
+  assert.equal(hostSetOn('After Effects'), 'Sources and Plate are set on the effect.');
+  assert.equal(plateSqueezeLabel('squeezed'), 'squeezed anamorphic');
+  assert.equal(plateSqueezeLabel('desqueezed'), 'spherical or desqueezed');
+});
+
+test("a Nuke window offers the node's Sources choices with the node's labels, and another host's does not", async () => {
+  const { HOST_SOURCE_OPTIONS, hostSourcesEditable, hostRigMode } = await import('../host/web/panes/hostSources.js');
+  assert.deepEqual(HOST_SOURCE_OPTIONS, [['plate', 'Plate'], ['3d', '3D'], ['manual', 'Manual'], ['plate3d', 'Plate + 3D']]);
+  assert.equal(hostSourcesEditable('Nuke'), true);
+  assert.equal(hostSourcesEditable('After Effects'), false);
+  assert.equal(hostSourcesEditable('the host'), false);
+  // Each choice sets the rig's mode as the link does when the window opens; Manual leaves it.
+  assert.deepEqual(HOST_SOURCE_OPTIONS.map(([k]) => hostRigMode(k)), ['luminance', 'usd', null, 'luminance']);
+});
+
+test("the view's desqueeze follows a plate's pixel aspect, else the lens squeeze over the sensor pixel", async () => {
+  const { displaySqueeze } = await import('../host/web/panes/viewport.js');
+  const square = { width: 36, height: 20.25, cols: 1920, rows: 1080 };
+  // A spherical lens on a plate of pixel aspect 2 shows desqueezed by 2, as the host's viewer shows it.
+  assert.equal(displaySqueeze(1, square, 2), 2);
+  // A pixel aspect of 1, or none, leaves the stretch to the lens squeeze and the sensor pixel.
+  assert.equal(displaySqueeze(1, square, 1), 1);
+  assert.equal(displaySqueeze(2, square, null), 2);
+  assert.equal(displaySqueeze(2, { ...square, height: 40.5 }, 1), 1);
+});
+
+// The After Effects link of a default effect with its manual source on, and the emitter the plugin's session makes of that source (lensed-session's add_manual_source, recorded by engine/lensed-session/tests/manual_source.rs).
+const AE_LINK = JSON.parse(readFileSync(new URL('./fixtures/links/ae_manual.lensedlink.json', import.meta.url), 'utf8'));
+const AE_EMITTER = JSON.parse(readFileSync(new URL('./fixtures/links/ae_manual.emitter.json', import.meta.url), 'utf8'));
+
+test("a host window's manual source is the emitter the host's session makes of the link's pixel", () => {
+  const mp = AE_LINK.link.manualPx;
+  const rig = normalizeRig(AE_LINK.rig);
+  const px = { col: mp.x, row: mp.height - mp.y, cols: mp.width, rows: mp.height, sizePx: mp.sizePx };
+  const { manual, ...emitter } = hostManualSourceEmitter(rig, px, { intensity: mp.brightness }, 0);
+  assert.equal(manual, true);
+  assert.deepEqual(emitter, AE_EMITTER);
+  // A source on the frame: it draws its flares and not a disk of its own while the plate is loaded, as in the host.
+  assert.equal(emitter.pixelCount, 28);
+  assert.equal(emitter.manualIndex, 0);
+  // The app's frame does not change it: the host's frame is set on the rig as the host's sensor size sets it.
+  const other = normalizeRig({ ...AE_LINK.rig, sensor: { ...AE_LINK.rig.sensor, cols: 640, rows: 480 } });
+  const { manual: _, ...same } = hostManualSourceEmitter(other, px, { intensity: mp.brightness }, 0);
+  assert.deepEqual(same, AE_EMITTER);
+  // A radius under half a pixel is drawn at half a pixel, as the plugins pass it.
+  const small = hostManualSourceEmitter(rig, { ...px, sizePx: 0.1 }, { intensity: mp.brightness }, 0);
+  const half = hostManualSourceEmitter(rig, { ...px, sizePx: 0.5 }, { intensity: mp.brightness }, 0);
+  assert.deepEqual(small, half);
+  // A spectrum chosen in the app is kept.
+  assert.equal(hostManualSourceEmitter(rig, px, { intensity: mp.brightness, spectrum: 'sodium' }, 0).spectrum, 'sodium');
+});
+
+test('outside a host window the manual source is the emitter of its field angles', () => {
+  const entry = AE_LINK.emitters.manual[0];
+  const deg = Math.PI / 180;
+  const tx = Math.tan(entry.xDeg * deg);
+  const ty = Math.tan(entry.yDeg * deg);
+  const l = Math.hypot(tx, ty, 1);
+  assert.deepEqual(manualEntryEmitter(entry, 0, 1e9), {
+    dir: [tx / l, ty / l, -1 / l],
+    distanceMm: 1e9,
+    radiance: [200000, 200000, 200000],
+    angularRadius: 0.1 * deg,
+    manual: true,
+    manualIndex: 0,
+  });
+  assert.equal(manualEntryEmitter({ ...entry, spectrum: 'sodium' }, 2, 1e9).spectrum, 'sodium');
+  assert.equal('spectrum' in manualEntryEmitter({ ...entry, spectrum: 'smooth' }, 2, 1e9), false);
+});
+
+test("on a portrait frame the host window's manual source is the same on the host's rig and on the rig the app framed", () => {
+  const mp = AE_LINK.link.manualPx;
+  const px = { col: 400, row: 1300, cols: 1080, rows: 1920, sizePx: mp.sizePx };
+  const host = hostManualSourceEmitter(normalizeRig(AE_LINK.rig), px, { intensity: mp.brightness }, 0);
+  // The app sets a portrait plate's frame on the rig as setPlate does: the 36 by 24 mm sensor turned, written with sensor.turn true.
+  const framed = normalizeRig({ ...AE_LINK.rig, sensor: { ...AE_LINK.rig.sensor, cols: 1080, rows: 1920, width: 36 * 1080 / 1920, height: 36, turn: true } });
+  assert.deepEqual(hostManualSourceEmitter(framed, px, { intensity: mp.brightness }, 0), host);
+  // The turned sensor moves the source's direction from the one of an unturned sensor of the same frame.
+  const unturned = normalizeRig({ ...AE_LINK.rig, sensor: { ...AE_LINK.rig.sensor, turn: false } });
+  assert.notDeepEqual(hostManualSourceEmitter(unturned, px, { intensity: mp.brightness }, 0).dir, host.dir);
 });

@@ -4,7 +4,7 @@ import { h, select } from '../ui/dom.js';
 import { scrub } from '../ui/scrub.js';
 import { group, props } from '../ui/layout.js';
 import { SPECTRUM_PRESETS } from '../../../core/spectra.js';
-import { hostBlock, hostManualFromPixels, hostManualToPixels } from './hostSources.js';
+import { hostBlock, hostManualFromPixels, hostManualToPixels, manualEntryEmitter, hostManualSourceEmitter } from './hostSources.js';
 import { modeChoice } from './sourceChoice.js';
 import { imageDirection } from '../../../core/starburst.js';
 
@@ -58,27 +58,47 @@ export function installManual(pane, app) {
     pane.emitTest();
   }
 
-  // The manual source as an emitter, from its field angles.
-  function manualEmitter() {
-    return emitterOf(test, 0);
+  // The host's manual source in the host's pixels while a host window holds it (placeManualPixels): {col, row, cols, rows, sizePx}, and the field angles and radius the manual source had when they were last set, which tell an edit made in the app.
+  let hostPx = null;
+
+  // The host's pixels of the manual source, brought up to date with an edit made in the app: a moved source takes the pixel of its direction's direct path image and a resized one the radius there (hostSources.js hostManualToPixels), and the rest is kept.
+  function syncHostPx() {
+    if (!hostPx || !pane.hostKind) return null;
+    const moved = test.xDeg !== hostPx.xDeg || test.yDeg !== hostPx.yDeg;
+    const resized = test.sizeDeg !== hostPx.sizeDeg;
+    if (moved || resized) {
+      const p = hostManualToPixels(app.rig, test, hostPx.cols, hostPx.rows);
+      if (!p) return null;
+      if (moved) Object.assign(hostPx, { col: p.col, row: p.row });
+      if (resized) hostPx.sizePx = p.sizePx;
+      Object.assign(hostPx, { xDeg: test.xDeg, yDeg: test.yDeg, sizeDeg: test.sizeDeg });
+    }
+    return hostPx;
   }
 
-  // A manual source entry as an emitter, from its field angles, as manual_emitter in engine/lensed-pack/src/document.rs.
-  // manualIndex is its index in the scene's emitters.manual, which keys its flicker (flicker_source_key in engine/lensed-core/src/flicker.rs).
+  // The manual source as an emitter: in a host window that sent its manual source, the emitter the host's plugin makes of its pixels (hostSources.js hostManualSourceEmitter), so the app draws what the host renders; elsewhere from its field angles.
+  // The host's emitter depends on the rig, so it is kept until the rig, the pixels, or the entry change.
+  // A rig the host's emitter cannot be made on (no paraxial focus) gives the emitter of the field angles.
+  let hostCache = null;
+  function manualEmitter() {
+    const px = syncHostPx();
+    if (!px) return emitterOf(test, 0);
+    const key = JSON.stringify([px.col, px.row, px.cols, px.rows, px.sizePx, test.intensity, test.spectrum ?? null]);
+    if (!hostCache || hostCache.rig !== app.rig || hostCache.key !== key) {
+      let emitter = null;
+      try {
+        emitter = hostManualSourceEmitter(app.rig, px, test, 0);
+      } catch {
+        emitter = null;
+      }
+      hostCache = { rig: app.rig, key, emitter };
+    }
+    return hostCache.emitter ? { ...hostCache.emitter } : emitterOf(test, 0);
+  }
+
+  // A manual source entry as an emitter, from its field angles (hostSources.js manualEntryEmitter).
   function emitterOf(entry, index) {
-    const tx = Math.tan(entry.xDeg * DEG);
-    const ty = Math.tan(entry.yDeg * DEG);
-    const l = Math.hypot(tx, ty, 1);
-    const r = entry.intensity;
-    return {
-      dir: [tx / l, ty / l, -1 / l],
-      distanceMm: app.rig.sources.assumedDistanceMm,
-      radiance: [r, r, r],
-      angularRadius: entry.sizeDeg * DEG,
-      manual: true,
-      manualIndex: index,
-      ...(entry.spectrum && entry.spectrum !== 'smooth' ? { spectrum: entry.spectrum } : {}),
-    };
+    return manualEntryEmitter(entry, index, app.rig.sources.assumedDistanceMm);
   }
 
   // The emitters of every manual source that is on, in the order of the scene's emitters.manual: the one this section edits, then the scene's further entries.
@@ -105,7 +125,10 @@ export function installManual(pane, app) {
   }
 
   // The manual source in a host's plate pixels (a host link): col from the left, row from the top, and its radius in pixels, as the host's plugin maps a pixel to its manual source (hostSources.js hostManualToPixels).
+  // While the host's pixels are held, they go back as they are, so the host renders the source the app drew.
   function manualPixels(cols, rows) {
+    const px = syncHostPx();
+    if (px && px.cols === cols && px.rows === rows) return { on: !!test.on, col: px.col, row: px.row, sizePx: px.sizePx, intensity: test.intensity };
     const f = pane.efl();
     if (!Number.isFinite(f.x)) return null;
     const p = hostManualToPixels(app.rig, test, cols, rows);
@@ -118,6 +141,7 @@ export function installManual(pane, app) {
     const f = pane.efl();
     if (!Number.isFinite(f.x)) return;
     Object.assign(test, hostManualFromPixels(app.rig, { col, row, cols, rows, sizePx }));
+    hostPx = { col, row, cols, rows, sizePx, xDeg: test.xDeg, yDeg: test.yDeg, sizeDeg: test.sizeDeg };
     if (intensity > 0) test.intensity = intensity;
     test.on = !!on;
     testOn.checked = test.on;

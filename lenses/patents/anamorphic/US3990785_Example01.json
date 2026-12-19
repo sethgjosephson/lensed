@@ -7,14 +7,17 @@
     "rotation": 0,
     "roundness": 0.1,
     "faceReflectance": 0,
-    "barrelRadius": "auto"
+    "barrelRadius": "auto",
+    "mechanism": {
+      "enabled": true
+    }
   },
   "sensor": {
     "width": 36,
     "height": 24,
     "cols": 1920,
     "rows": 1280,
-    "z": 342.0856233606244,
+    "z": "auto",
     "focusDistanceMm": 1000000000,
     "reflectance": 0.04,
     "irCut": {
@@ -103,7 +106,8 @@
       "seed": 1,
       "texture": "",
       "display": "apply"
-    }
+    },
+    "focusPlane": "paraxial"
   },
   "camera": {
     "sceneUnitToMm": 10,
@@ -323,7 +327,7 @@
     "nominalEflMm": 49.17,
     "nominalFNumber": 2.8,
     "format": "Not stated numerically in the patent text (no image format/sensor size given); no semi-diameters are given either.",
-    "notes": "Full combined taking-lens prescription (not an attachment): a rear anamorphic zoom lens, read object to image, consisting of three groups built into one housing with a single image plane F: Group 1 (surfaces R1-R26, ordinary spherical/rotationally-symmetric zoom relay, 'the afocal zoom part'), Group 2 (surfaces R27-R34, the anamorphic system proper, 8 cylindrical surfaces = 4 cylindrical elements, power only in the patent's own 'X direction'), Group 3 (surfaces R35-R42, ordinary spherical 'image forming lens system'). Transcribed visually at 4x PyMuPDF render resolution from the single R/D/N/V table on the patent's page 6 (cols 5-6, which prints the identical 42-row table twice, once at the end of the specification and again inside Claim 1's own recitation; both copies checked digit-for-digit and agree). pypdf text extraction was used only to pre-locate the table, never trusted for digits. This is Example01 = zoom position 'f=25' (the patent's own short/wide-end zoom label, variable gaps l1=0.86mm, l2=60.045mm, l3=2.633mm at surfaces 9, 14, 17 respectively); Example02 = zoom position 'f=125' (long end, l1=59.0mm, l2=1.905mm, l3=2.633mm), all other 39 surfaces identical between the two examples. Units: the patent states only 'R is the radius of each lens, D the thickness or air gap...N the fraction toward the d line, V the Abbe number' with no explicit unit label, but the magnitudes (surface radii tens-to-hundreds, zoom labels 25 and 125) are only consistent with millimeters given the stated zoom range of a 25-125mm ratio, so mm was assumed; this is an inference, not a patent-stated unit. rY/rX convention: Groups 1 and 3 are ordinary rotationally-symmetric spherical (or flat, for R=infinity) elements, so rY=table value and rX='same' per this project's schema convention (confirmed against US9341827_Example01.json, where sphere surfaces store the real radius in rY and 'same' in rX, not the reverse; an earlier draft of this file had that backwards and was corrected before running check_efl.py). Group 2 (R27-R34) are true cylindrical elements (kind=cylX): rX=table value, rY=null (flat/no power in Y), per the patent's own Claim 1 language identifying exactly 2 cylindrical elements per group (a negative meniscus + biconvex in the object-side/positive group R27-R30, and a positive meniscus + biconcave in the image-side/negative group R31-R34), confirmed surface-by-surface: S27(R=75.8)/S28(R=38) form a negative meniscus (power -0.0106, convex-to-object matching R27>0), S29(R=38)/S30(R=-129.63) form a biconvex positive element (power +0.0166); S31(R=46.05)/S32(R=129.63) form a positive meniscus (power +0.0101, convex-to-object), S33(R=-110)/S34(R=44.8) form the biconcave negative element (power -0.0243), and S34's positive radius (+44.8, a rear surface) matches the claim's explicit description of 'a final cylindrical lens surface on the image side lens group having a concave plane facing the image side'; this confirms the group-2/group-3 boundary falls after S34, not after S35 as Fig.6's bracket drawing might suggest at a glance (R35 begins the ordinary spherical group 3). Surface 18 (R=infinity, D=1.5mm, no glass) is the iris diaphragm, explicitly called out in the text as 'iris diaphragm R18...located within said afocal zoom system'; marked stop=true. No semi-diameters (clear apertures) are given anywhere in the patent's 6 pages; semiDiameter is null for every surface, and no image format/sensor size is stated either; both flagged here rather than estimated. Glass names (manufacturer catalog names) are not given, only nd/vd pairs; glassName left null throughout. check_efl.py (paraxial y-nu trace): Y section (non-anamorphic meridian) computed 26.2207mm vs the patent's own zoom label '25', 4.88% diff; X section (anamorphic/squeezed meridian) computed 49.1718mm, giving squeeze = X/Y = 1.875. Example02 (f=125 position) computed Y=131.1102mm vs label '125' (4.89% diff), X=245.8715mm, squeeze=1.875 (consistent between zoom positions, as expected since squeeze should not change with zoom). Both Y-section checks exceed the project's 2% tolerance; the table digits were re-verified twice against a fresh 4x zoomed crop of the source page (matching the first transcription exactly, no digit errors found), so the ~4.9% offset is attributed to '25' and '125' being the patent's nominal/marketing zoom-range labels (a 25-125mm 5x zoom) rather than exact paraxial EFL values, not to a transcription error; reported honestly rather than adjusted to force a match. No stated eflX/eflY numeric values exist elsewhere in the patent text to cross-check against; eflX/eflY recorded in this file's meta are this project's own paraxial-trace computations, not patent-stated figures. Axes swapped on import review (2026-10-09): the cylinder group was transcribed with power in X, which squeezed the vertical; the patent squeezes the horizontal (squeeze 1.875), so the cylinder power is now in Y. The source states no f-number; this one is traced from the prescription.",
+    "notes": "Full combined taking-lens prescription (not an attachment): a rear anamorphic zoom lens, read object to image, consisting of three groups built into one housing with a single image plane F: Group 1 (surfaces R1-R26, ordinary spherical/rotationally-symmetric zoom relay, 'the afocal zoom part'), Group 2 (surfaces R27-R34, the anamorphic system proper, 8 cylindrical surfaces = 4 cylindrical elements, power only in the patent's own 'X direction'), Group 3 (surfaces R35-R42, ordinary spherical 'image forming lens system'). Transcribed visually at 4x PyMuPDF render resolution from the single R/D/N/V table on the patent's page 6 (cols 5-6, which prints the identical 42-row table twice, once at the end of the specification and again inside Claim 1's own recitation; both copies checked digit-for-digit and agree). pypdf text extraction was used only to pre-locate the table, never trusted for digits. This is Example01 = zoom position 'f=25' (the patent's own short/wide-end zoom label, variable gaps l1=0.86mm, l2=60.045mm, l3=2.633mm at surfaces 9, 14, 17 respectively); Example02 = zoom position 'f=125' (long end, l1=59.0mm, l2=1.905mm, l3=2.633mm), all other 39 surfaces identical between the two examples. Units: the patent states only 'R is the radius of each lens, D the thickness or air gap...N the fraction toward the d line, V the Abbe number' with no explicit unit label, but the magnitudes (surface radii tens-to-hundreds, zoom labels 25 and 125) are only consistent with millimeters given the stated zoom range of a 25-125mm ratio, so mm was assumed; this is an inference, not a patent-stated unit. rY/rX convention: Groups 1 and 3 are ordinary rotationally-symmetric spherical (or flat, for R=infinity) elements, so rY=table value and rX='same' per this project's schema convention (confirmed against US9341827_Example01.json, where sphere surfaces store the real radius in rY and 'same' in rX, not the reverse; an earlier draft of this file had that backwards and was corrected before running check_efl.py). Group 2 (R27-R34) are true cylindrical elements (kind=cylX): rX=table value, rY=null (flat/no power in Y), per the patent's own Claim 1 language identifying exactly 2 cylindrical elements per group (a negative meniscus + biconvex in the object-side/positive group R27-R30, and a positive meniscus + biconcave in the image-side/negative group R31-R34), confirmed surface-by-surface: S27(R=75.8)/S28(R=38) form a negative meniscus (power -0.0106, convex-to-object matching R27>0), S29(R=38)/S30(R=-129.63) form a biconvex positive element (power +0.0166); S31(R=46.05)/S32(R=129.63) form a positive meniscus (power +0.0101, convex-to-object), S33(R=-110)/S34(R=44.8) form the biconcave negative element (power -0.0243), and S34's positive radius (+44.8, a rear surface) matches the claim's explicit description of 'a final cylindrical lens surface on the image side lens group having a concave plane facing the image side'; this confirms the group-2/group-3 boundary falls after S34, not after S35 as Fig.6's bracket drawing might suggest at a glance (R35 begins the ordinary spherical group 3). Surface 18 (R=infinity, D=1.5mm, no glass) is the iris diaphragm, explicitly called out in the text as 'iris diaphragm R18...located within said afocal zoom system'; marked stop=true. No semi-diameters (clear apertures) are given anywhere in the patent's 6 pages; semiDiameter is null for every surface, and no image format/sensor size is stated either; both flagged here rather than estimated. Glass names (manufacturer catalog names) are not given, only nd/vd pairs; glassName left null throughout. check_efl.py (paraxial y-nu trace): Y section (non-anamorphic meridian) computed 26.2207mm vs the patent's own zoom label '25', 4.88% diff; X section (anamorphic/squeezed meridian) computed 49.1718mm, giving squeeze = X/Y = 1.875. Example02 (f=125 position) computed Y=131.1102mm vs label '125' (4.89% diff), X=245.8715mm, squeeze=1.875 (consistent between zoom positions, as expected since squeeze should not change with zoom). Both Y-section checks exceed the project's 2% tolerance; the table digits were re-verified twice against a fresh 4x zoomed crop of the source page (matching the first transcription exactly, no digit errors found), so the ~4.9% offset is attributed to '25' and '125' being the patent's nominal/marketing zoom-range labels (a 25-125mm 5x zoom) rather than exact paraxial EFL values, not to a transcription error; reported honestly rather than adjusted to force a match. No stated eflX/eflY numeric values exist elsewhere in the patent text to cross-check against; eflX/eflY recorded in this file's meta are this project's own paraxial-trace computations, not patent-stated figures. Axes swapped on import review (2026-10-09): the cylinder group was transcribed with power in X, which squeezed the vertical; the patent squeezes the horizontal (squeeze 1.875), so the cylinder power is now in Y. The source states no f-number; this one is traced from the prescription. lens.zoom holds the variable gaps l1 and l2 (surfaces 8 and 13) at f=25 and f=125, the two states the patent tabulates, read linearly between them; l3 is 2.633 at both and is not listed. sensor.z is \"auto\" on the paraxial image (sensor.focusPlane paraxial). The semi diameters are the ones set at f=25 and clip the axial beam at f=125; Example02 holds the f=125 state with its own semi diameters.",
     "category": "anamorphic",
     "maker": "Canon Kabushiki Kaisha, Tokyo, Japan",
     "anamorphic": {
@@ -934,6 +938,25 @@
         },
         "vertexZ": 272.375
       }
-    ]
+    ],
+    "zoom": {
+      "position": 0,
+      "gaps": [
+        {
+          "surface": 8,
+          "values": [
+            0.86,
+            59
+          ]
+        },
+        {
+          "surface": 13,
+          "values": [
+            60.045,
+            1.905
+          ]
+        }
+      ]
+    }
   }
 }

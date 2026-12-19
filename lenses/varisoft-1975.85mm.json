@@ -11,7 +11,7 @@
     "nominalEflMm": 85,
     "nominalFNumber": 2.8,
     "format": "35 mm full frame (36 x 24 mm)",
-    "notes": "Embodiment 3 (f = 100, F2.8, field 28 degrees, s' = 66.90), the normal (sharp focus) air space setting, scaled by 0.85 to an 85mm efl. The patent marks the diaphragm as sitting in the dA4 air space (between the second and third elements) without a position, so the stop is placed at its midpoint, per docs/LENSES.md. The soft focus air space dB0 and the internal focus space dA7 are both held at their stated normal-condition values; varying dB0 is the lens's actual soft focus control, not represented here. No semi diameters are given; they were set from the paraxial marginal ray at full aperture and the chief ray at a 14 degree half field.",
+    "notes": "Embodiment 3 (f = 100, F2.8, field 28 degrees, s' = 66.90), the normal (sharp focus) air space setting, scaled by 0.85 to an 85mm efl. The patent marks the diaphragm as sitting in the dA4 air space (between the second and third elements) without a position, so the stop is placed at its midpoint, per docs/LENSES.md. lens.focus moves sub-group AI (the first four elements) toward the object by opening the internal focus space dA7 (surface 7, rate 1), with sub-group AII and group B held in place, as the patent describes focusing; the patent gives dA7 = 13.45 at a magnification of 0.11 (f = 100), 11.4325 at this scale. The patent states no closest focus distance. The soft focus air space dB0 is held at its stated normal-condition value; varying dB0 is the lens's soft focus control, not represented here. No semi diameters are given; they were set from the paraxial marginal ray at full aperture and the chief ray at a 14 degree half field.",
     "tags": {
       "brand": "Minolta",
       "kind": "prime",
@@ -204,13 +204,24 @@
           "name": "multicoat-1970s"
         }
       }
-    ]
+    ],
+    "focus": {
+      "gaps": [
+        {
+          "surface": 7,
+          "rate": 1
+        }
+      ]
+    }
   },
   "iris": {
     "blades": 8,
     "fNumber": 2.8,
     "rotation": 0,
-    "roundness": 0.1
+    "roundness": 0.1,
+    "mechanism": {
+      "enabled": true
+    }
   },
   "sensor": {
     "width": 36,
@@ -239,7 +250,7 @@
   "starburst": {
     "enabled": true,
     "gain": 0.1,
-    "size": 40,
+    "size": 10,
     "falloff": 5.3
   },
   "render": {

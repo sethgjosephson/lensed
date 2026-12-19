@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { normalizeRig, AUTO_FOCUS_LAMBDA_NM } from '../core/rig.js';
 import { paraxialTrace } from '../core/sensor.js';
 import { switchesOff } from '../host/web/switches.js';
+import { mechanismOff } from './fixtures/helpers.js';
 import { rayFan, irisScale } from '../host/web/panes/lensFan.js';
 
 function rigOf(path, edit = () => {}) {
@@ -28,7 +29,8 @@ test('the direct fan of a rig with every switch off reaches the sensor', () => {
 });
 
 test('the on axis fan spans the entrance pupil at the rig f-number and meets near the axis at the sensor', () => {
-  const rig = rigOf('lenses/dgauss.50mm.json', (d) => { d.iris.fNumber = 4; d.sensor.focusDistanceMm = 2000; });
+  // The pupil is the one iris.fNumber sets, without the lens file's iris mechanism.
+  const rig = rigOf('lenses/dgauss.50mm.json', (d) => { mechanismOff(d); d.iris.fNumber = 4; d.sensor.focusDistanceMm = 2000; });
   const par = paraxialTrace(rig.lens, AUTO_FOCUS_LAMBDA_NM);
   const epr = par.entrancePupilRadius * irisScale(rig, par);
   assert.ok(Math.abs(2 * epr - Math.abs(par.efl) / 4) < 1e-6 * Math.abs(par.efl));

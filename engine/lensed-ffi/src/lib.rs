@@ -466,7 +466,7 @@ pub unsafe extern "C" fn lensed_scene_set_view_rows(engine: *mut LensedEngine, r
 }
 
 /// Overrides sensor.cols and sensor.rows of the rig, the resolution of every layer; 0 and 0 go back to the rig's.
-/// sensor.height follows them (lensed_core::sensor::frame_sensor_height): sensor.width times rows over cols, times the lens's nominal squeeze for a desqueezed plate.
+/// sensor.width and sensor.height follow them (lensed_core::sensor::frame_sensor_size): sensor.height is sensor.width times rows over cols, times the lens's nominal squeeze for a desqueezed plate, and with sensor.turn a portrait frame turns the sensor of a spherical lens.
 #[no_mangle]
 pub unsafe extern "C" fn lensed_scene_set_sensor_size(engine: *mut LensedEngine, cols: u32, rows: u32) -> LensedStatus {
     with_state(engine, |s| {
@@ -822,17 +822,32 @@ pub unsafe extern "C" fn lensed_frame_focal(rig_json: *const c_char, out_efl_mm:
 /// rig_json is the rig document before normalization; its sources.plateSqueeze says whether the frame holds a desqueezed plate.
 #[no_mangle]
 pub unsafe extern "C" fn lensed_frame_sensor_height(rig_json: *const c_char, cols: u32, rows: u32, out_height_mm: *mut f64) -> LensedStatus {
+    unsafe { lensed_frame_sensor_size(rig_json, cols, rows, std::ptr::null_mut(), out_height_mm) }
+}
+
+/// Writes the sensor width and height in mm a host's frame of cols by rows pixels sets on a rig, as lensed_scene_set_sensor_size does (lensed_core::sensor::frame_sensor_size).
+/// rig_json is the rig document before normalization; its sources.plateSqueeze says whether the frame holds a desqueezed plate, and sensor.turn whether a portrait frame turns the sensor.
+/// Either output may be null, not both.
+#[no_mangle]
+pub unsafe extern "C" fn lensed_frame_sensor_size(rig_json: *const c_char, cols: u32, rows: u32, out_width_mm: *mut f64, out_height_mm: *mut f64) -> LensedStatus {
     guard(|| {
-        if out_height_mm.is_null() {
-            return Err(invalid("lensed_frame_sensor_height: out_height_mm is null"));
+        if out_width_mm.is_null() && out_height_mm.is_null() {
+            return Err(invalid("lensed_frame_sensor_size: out_width_mm and out_height_mm are null"));
         }
         if cols == 0 || rows == 0 {
-            return Err(invalid("lensed_frame_sensor_height: cols and rows must be above 0"));
+            return Err(invalid("lensed_frame_sensor_size: cols and rows must be above 0"));
         }
         let doc: serde_json::Value = serde_json::from_str(utf8(rig_json, "rig_json")?).map_err(|e| invalid(format!("rig_json: invalid JSON: {e}")))?;
         let rig = lensed_core::Rig::from_value(&doc).map_err(|e| invalid(e.to_string()))?;
-        // SAFETY: out_height_mm points to writable memory, checked not null above.
-        unsafe { *out_height_mm = lensed_core::sensor::frame_sensor_height(&rig, cols as f64, rows as f64, true) };
+        let [width, height] = lensed_core::sensor::frame_sensor_size(&rig, cols as f64, rows as f64, true);
+        if !out_width_mm.is_null() {
+            // SAFETY: out_width_mm points to writable memory, checked not null.
+            unsafe { *out_width_mm = width };
+        }
+        if !out_height_mm.is_null() {
+            // SAFETY: out_height_mm points to writable memory, checked not null.
+            unsafe { *out_height_mm = height };
+        }
         Ok(())
     })
 }

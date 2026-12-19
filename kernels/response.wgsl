@@ -1,10 +1,10 @@
 // Sensor and film response (rig.sensor.photosite, olpf, mosaic, noise, grain, highlights).
 // Same mechanism as core/response.js; the model and its sources are documented there.
 // Compute passes over the sensor resolution, 8 by 8 invocations per workgroup:
-// csSum adds the plate, primary, ghost, and pattern layers into the source, as fsLinear in kernels/composite.wgsl.
-// csMosaic filters the source with the optical low pass filter and samples it with the photosites, without and with noise, into two mosaics.
+// csSum adds the primary, ghost, and pattern layers, the light Lensed adds, into the source, as fsLinear in kernels/composite.wgsl; the plate passes through the filter and the mosaic and is read on its own (plateAt).
+// csMosaic filters the source with the optical low pass filter, adds the plate, and samples the sum with the photosites, without and with noise, into two mosaics that hold what each photosite records less the plate's value of its channel.
 // With the AHD demosaic, csAhdCandidates writes the row and column candidates of each mosaic and csAhdHomogeneity their homogeneity (ahdPlanes in core/response.js).
-// csFinal demosaics both, desaturates highlights, adds the grain, applies the shoulder, and writes the image and the response, noise, and grain difference layers.
+// csFinal demosaics both, adds the plate back, desaturates highlights, adds the grain, applies the shoulder, and writes the image and the response, noise, and grain difference layers.
 // vsDisplay and fsDisplay draw the image to a canvas with a gain and the sRGB transfer function, as fsDisplay in kernels/composite.wgsl.
 
 struct ResponseParams {
@@ -20,7 +20,7 @@ struct ResponseParams {
   grainSeed: u32,
   // Frame number as an unsigned word.
   frame: u32,
-  // 1 when the plate layer is added to the source, else 0.
+  // 1 when the plate layer is in the light on the sensor, else 0.
   hasPlate: u32,
   // Half of sensor.olpf.spacingPx.
   olpfHalf: f32,
@@ -197,6 +197,14 @@ fn layerBilinear(layer: texture_2d<f32>, uv: vec2f) -> vec3f {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// The plate at pixel p at its gain, the part of the light on the sensor that passes through the filter and the mosaic, or 0 without one.
+fn plateAt(p: vec2i) -> vec3f {
+  if (rp.hasPlate == 0u) {
+    return vec3f(0.0);
+  }
+  return textureLoad(plateLayer, p, 0).rgb * rp.plateGain;
+}
+
 @compute @workgroup_size(8, 8)
 fn csSum(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= rp.cols || id.y >= rp.rows) {
@@ -204,9 +212,6 @@ fn csSum(@builtin(global_invocation_id) id: vec3u) {
   }
   let p = vec2i(id.xy);
   var sum = textureLoad(primaryLayer, p, 0).rgb * rp.primaryGain;
-  if (rp.hasPlate != 0u) {
-    sum += textureLoad(plateLayer, p, 0).rgb * rp.plateGain;
-  }
   let uv = (vec2f(p) + 0.5) / vec2f(f32(rp.cols), f32(rp.rows));
   let tint = vec3f(rp.tintR, rp.tintG, rp.tintB);
   sum += layerBilinear(ghostLayer, uv) * tint * (rp.ghostUnscale * rp.ghostGain);
@@ -287,18 +292,21 @@ fn csMosaic(@builtin(global_invocation_id) id: vec3u) {
     let h = rp.olpfHalf;
     s = 0.25 * sourceBilinear(cx - h, cy - h) + 0.25 * sourceBilinear(cx + h, cy - h) + 0.25 * sourceBilinear(cx - h, cy + h) + 0.25 * sourceBilinear(cx + h, cy + h);
   }
+  // The photosite records the plate's value plus the filtered added light; the mosaic keeps what it adds to the plate, so the demosaic leaves the plate as it is.
+  let plate = plateAt(p);
+  s += plate;
   var clean = vec3f(0.0);
   var noisy = vec3f(0.0);
   if (has(FLAG_MOSAIC)) {
     let c = siteChannel(p.x, p.y);
     let v = photosite(s[c], c, id.x, id.y);
-    clean.x = v.x;
-    noisy.x = v.y;
+    clean.x = v.x - plate[c];
+    noisy.x = v.y - plate[c];
   } else {
     for (var c = 0u; c < 3u; c++) {
       let v = photosite(s[c], c, id.x, id.y);
-      clean[c] = v.x;
-      noisy[c] = v.y;
+      clean[c] = v.x - plate[c];
+      noisy[c] = v.y - plate[c];
     }
   }
   textureStore(cleanOut, p, vec4f(clean, 1.0));
@@ -571,19 +579,20 @@ fn csFinal(@builtin(global_invocation_id) id: vec3u) {
     return;
   }
   let p = vec2i(id.xy);
+  let plate = plateAt(p);
   let ahd = has(FLAG_MOSAIC) && has(FLAG_AHD);
   var A: vec3f;
   if (ahd) {
-    A = desaturateHighlights(demosaicAhd(cleanTex, ahdCleanTex, 0u, p.x, p.y));
+    A = desaturateHighlights(plate + demosaicAhd(cleanTex, ahdCleanTex, 0u, p.x, p.y));
   } else {
-    A = desaturateHighlights(demosaic(cleanTex, p.x, p.y));
+    A = desaturateHighlights(plate + demosaic(cleanTex, p.x, p.y));
   }
   var B = A;
   if (has(FLAG_NOISE)) {
     if (ahd) {
-      B = desaturateHighlights(demosaicAhd(noisyTex, ahdNoisyTex, 2u, p.x, p.y));
+      B = desaturateHighlights(plate + demosaicAhd(noisyTex, ahdNoisyTex, 2u, p.x, p.y));
     } else {
-      B = desaturateHighlights(demosaic(noisyTex, p.x, p.y));
+      B = desaturateHighlights(plate + demosaic(noisyTex, p.x, p.y));
     }
   }
   var C = B;
@@ -603,7 +612,7 @@ fn csFinal(@builtin(global_invocation_id) id: vec3u) {
     b[c] = max(shoulder(B[c]), 0.0);
     d[c] = max(shoulder(C[c]), 0.0);
   }
-  let source = textureLoad(sourceTex, p, 0).rgb;
+  let source = textureLoad(sourceTex, p, 0).rgb + plate;
   textureStore(imageOut, p, vec4f(d, 1.0));
   textureStore(responseOut, p, vec4f(a - source, 1.0));
   textureStore(noiseOut, p, vec4f(b - a, 1.0));

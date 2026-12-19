@@ -290,9 +290,11 @@ fn an_edit_after_a_view_change_draws_only_what_it_reads() {
         ("starburst", json!({ "starburst": { "size": 20 } }), [&PATTERN[..], &FINISHING[..]].concat(), Some("starburst"), true),
         ("fill", json!({ "depthOfField": { "fill": true } }), [&PLATE[..], &FINISHING[..]].concat(), Some("depthOfField"), true),
         ("compensate vignetting", json!({ "depthOfField": { "compensateVignetting": true } }), [&PLATE[..], &FINISHING[..]].concat(), Some("depthOfField"), true),
-        ("compensate distortion", json!({ "depthOfField": { "compensateDistortion": true } }), [&PLATE[..], &FINISHING[..]].concat(), Some("depthOfField"), true),
         // The focus moves the lens's focusing group, so the trace draws again; the pattern layer is kept.
         ("focus", json!({ "sensor": { "focusDistanceMm": 2000 } }), [&PLATE[..], &["primary", "ghosts"][..], &FINISHING[..]].concat(), Some("depthOfField"), true),
+        // The plate then keeps the frame's geometry, so the plate's sources are placed on their picture positions (docs/schema/sources.md, Placement on the plate) and the trace and the pattern layer draw again.
+        // It comes last: with it on, the placement follows the focus distance, so a later focus edit would move the sources.
+        ("compensate distortion", json!({ "depthOfField": { "compensateDistortion": true } }), [&PLATE[..], &["primary", "ghosts"][..], &PATTERN[..], &FINISHING[..]].concat(), Some("depthOfField"), true),
     ];
     let mut exposure = 0.0;
     for (what, patch, may, must, changes) in edits {

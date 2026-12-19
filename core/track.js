@@ -35,9 +35,10 @@ export function drawnPathIndices(rig) {
   return Array.from(wasm().track_drawn_path_indices(JSON.stringify(rig)));
 }
 
-// Returns a field table (core/cutoff.js createFieldTable) for a normalized rig, reusing one built for the same lens, sensor, and ghost settings.
+// Returns a field table (core/cutoff.js createFieldTable) for a normalized rig, reusing one built for the same lens, sensor, ghost settings, and iris opening.
+// The opening is in the key because applyCutoff reads the table's iris radius.
 function tableFor(r) {
-  const key = JSON.stringify([r.lens.surfaces, r.sensor.z, r.sensor.width, r.sensor.height, r.ghosts.maxReflections]);
+  const key = JSON.stringify([r.lens.surfaces, r.sensor.z, r.sensor.width, r.sensor.height, r.ghosts.maxReflections, r.iris.fNumber, r.lens.irisScale ?? null]);
   let table = tableCache.get(key);
   if (!table) {
     table = createFieldTable(r.lens, rigPaths(r).paths, fieldContext(r));
@@ -131,7 +132,7 @@ export function trackEmitters(previous, current, rig, dt = 1, options = {}) {
 // Meant for a list tracked with options.cutoff false, so every carried source was kept regardless of the lens, bounded only by maxCarryFrames.
 // A carried emitter is dropped from the returned list when fieldReach (core/cutoff.js) finds no surviving ray of a drawn path (drawnPathIndices) landing on the sensor at its `dir`; every other emitter, carried or not, is kept as is.
 // A source dropped for one rig is not lost: its trackId, velocity, whole, and dir still come from the original track, so switching to a rig that reaches it again, including back to the one it was tracked with, resumes it without starting a new track.
-// options.table reuses a field table (core/cutoff.js createFieldTable); by default one is built for the rig and kept between calls (the same cache trackEmitters uses, keyed by lens, sensor, and ghost settings).
+// options.table reuses a field table (core/cutoff.js createFieldTable); by default one is built for the rig and kept between calls (the same cache trackEmitters uses, keyed by lens, sensor, ghost settings, and iris opening).
 export function applyCutoff(list, rig, options = {}) {
   if (!list.some((e) => e.carried)) return list;
   const r = normalizeRig(rig);

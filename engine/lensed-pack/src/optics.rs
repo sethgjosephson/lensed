@@ -105,6 +105,19 @@ pub fn image_direction(rig: &Rig, x: f64, y: f64) -> Result<[f64; 3], Error> {
     Ok(to_dir(s))
 }
 
+// The emitter of a host's manual source on the rig's frame: a disk of `radius_px` pixels around continuous pixel (col, row) of sensor.cols by sensor.rows pixels, of linear `radiance` (lensed_core::sources::plate_pixel_emitter), named manual:<index> for its flicker.
+// Its direction is the one whose direct path image lands on the pixel (image_direction).
+// It counts as a source on the frame (meshes::from_plate), so it draws its flares and not a disk of its own.
+// lensed-session's add_manual_source and hostManualEmitter in core/sources.js both make it here.
+pub fn host_manual_emitter(rig: &Rig, col: f64, row: f64, radius_px: f64, radiance: [f64; 3], index: usize) -> Result<Emitter, Error> {
+    let mut e = lensed_core::sources::plate_pixel_emitter(rig, rig.sensor.cols as usize, rig.sensor.rows as usize, col, row, radius_px, radiance)?;
+    let [x, y] = lensed_core::sensor::pixel_to_sensor(rig, col, row);
+    e.dir = image_direction(rig, x, y)?;
+    e.manual_index = Some(index);
+    e.pixel_count = Some(((std::f64::consts::PI * radius_px * radius_px).round() as usize).max(1));
+    Ok(e)
+}
+
 // |efl_x / efl| at the auto focus wavelength, the starburst's sensor pitch across over its pitch down, starburstAnamorphicRatio in core/starburst.js.
 pub fn starburst_anamorphic_ratio(rig: &Rig) -> Result<f64, Error> {
     let para = paraxial_trace(&rig.lens, AUTO_FOCUS_LAMBDA_NM)?;

@@ -84,3 +84,12 @@ test('the f-number rungs are the marked third stops from f/0.5 to f/64, and a dr
   assert.equal(formatFNumber(1.414), '1.41');
   assert.equal(formatFNumber(12.66), '12.7');
 });
+
+test('an f-number below wide open is named with the f-number the render opens to', async () => {
+  const { fNumberWarning } = await import('../host/web/panes/quickbar.js');
+  assert.equal(fNumberWarning(1, 1.95), "f/1 is below the lens's wide open f/1.95; rendered at f/1.95.");
+  assert.equal(fNumberWarning(1.95, 1.95), '');
+  assert.equal(fNumberWarning(1.949, 1.951), '');
+  assert.equal(fNumberWarning(4, 1.95), '');
+  assert.equal(fNumberWarning(1, NaN), '');
+});

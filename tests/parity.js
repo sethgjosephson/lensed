@@ -29,13 +29,13 @@ import { traceRay, encounterSequence, propagateToZ, asphereSag, fresnel, mediumI
 import { isAir } from '../core/glass.js';
 import { layoutSurfaces } from '../core/prescription.js';
 import { enumerateGhosts, ghostIrisBlur, ghostPath, ghostPathOf, isWallGhostId } from '../core/ghosts.js';
-import { irisEdgeRadius, irisScale as irisScaleOf, irisArea } from '../core/iris.js';
+import { irisEdgeRadius, irisArea } from '../core/iris.js';
 import { edgeScatterSplats, patternLayerSize } from '../core/edgescatter.js';
 import { paraxialTrace } from '../core/sensor.js';
 import { wavelengthSamples, spectralRGBWeights, rgbToSpectrumWeights, luminance } from '../core/color.js';
 import { emitterFactor, sensorStageGeometry } from '../core/sensorstage.js';
 import { REC709_LUMA } from '../core/color.js';
-import { starburstTexture, starburstFieldPlace, starburstCutGrid, starburstCutMask, starburstBucketAzimuth, starburstTexelMm, chiefRayImage, deliveredShare } from '../core/starburst.js';
+import { starburstTexture, starburstFieldPlace, starburstCutGrid, starburstCutMask, starburstBucketAzimuth, starburstTexelMm, chiefRayImage, deliveredShare, irisScaleOf as rigIrisScale } from '../core/starburst.js';
 import { emitterLayerColor } from '../core/spectra.js';
 import { createRenderer, requestRendererDevice } from '../host/web/gpu/renderer.js';
 import {
@@ -1049,8 +1049,7 @@ const fmt3 = (v) => (v ? v.map((x) => x.toFixed(4)).join('/') : '-');
 // A wall path off a wavy wall is traced off the waviness field ray by ray (options.wallFacets), the surface the GPU's facet cells sample once per cell.
 function cpuPathEnergy(rig, dir, path, lambdas, grid) {
   const lens = rig.lens;
-  const para = paraxialTrace(lens, 550);
-  const scale = Math.min(1, Math.abs(para.efl) / (2 * para.entrancePupilRadius) / rig.iris.fNumber);
+  const scale = rigIrisScale(rig);
   const sd0 = lens.surfaces[0].semiDiameter;
   const startZ = -2 * sd0;
   const w = [-dir[0], -dir[1], -dir[2]];
@@ -1216,7 +1215,7 @@ async function edgeFlaresCheck(device, rawRig) {
   const cpu = edgeScatterSplats(sb, [wallEmitter]);
   const acc = cpu.accounting;
   const para = paraxialTrace(wallRigN.lens, 550);
-  const scale = irisScaleOf(para, wallRigN.iris.fNumber);
+  const scale = rigIrisScale(wallRigN);
   const pupilArea = para.entrancePupilRadius * para.entrancePupilRadius * irisArea(wallRigN.iris, scale);
   const a = wallEmitter.angularRadius;
   const omega = 4 * Math.PI * Math.sin(a / 2) ** 2;
@@ -1280,8 +1279,7 @@ async function layerSplitCheck(renderer, rig, emitter) {
 // Rays the iris blocks at their stop UV are left out, as cpuPathEnergy leaves them out; returns {width, height, data, landed}.
 function cpuPathImage(rig, dir, path, lambda, width, height) {
   const lens = rig.lens;
-  const para = paraxialTrace(lens, 550);
-  const scale = Math.min(1, Math.abs(para.efl) / (2 * para.entrancePupilRadius) / rig.iris.fNumber);
+  const scale = rigIrisScale(rig);
   const sd0 = lens.surfaces[0].semiDiameter;
   const startZ = -2 * sd0;
   const w = [-dir[0], -dir[1], -dir[2]];

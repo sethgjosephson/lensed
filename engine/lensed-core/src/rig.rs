@@ -418,6 +418,9 @@ section!(
         height: f64,
         cols: u32,
         rows: u32,
+        /// `sensor.turn`: None or true turns the sensor of a spherical lens with a portrait frame, false keeps the width as set (crate::sensor::frame_size).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<bool>,
         z: SensorZ,
         focus_distance_mm: f64,
         /// `sensor.focusPlane`: the plane sensor.z "auto" focuses on, "best" (least RMS spot through the iris) or "paraxial".
@@ -1635,6 +1638,9 @@ fn check_rig(r: &Value, errors: &mut Vec<String>) {
         if !int(get(sensor, "rows")).is_some_and(|x| x >= 1.0) {
             errors.push("sensor.rows: must be a positive integer".into());
         }
+        if get(sensor, "turn").is_some_and(|t| !t.is_boolean()) {
+            errors.push("sensor.turn: must be a boolean".into());
+        }
         if as_str(get(sensor, "z")) != Some("auto") && !is_num(get(sensor, "z")) {
             errors.push("sensor.z: must be \"auto\" or a finite number".into());
         }
@@ -2655,10 +2661,12 @@ fn rig_shape() -> Shape {
             ("squeeze".into(), Shape::Any),
             ("zoom".into(), Shape::Any),
             ("focus".into(), Shape::Any),
+            ("irisScale".into(), Shape::Any),
         ]),
     );
     if let Some(sensor) = shape.field_mut("sensor") {
         sensor.set("stack", Shape::Items(Box::new(Shape::named(PLATE_FIELDS))));
+        sensor.set("turn", Shape::Any);
     }
     if let Some(ghosts) = shape.field_mut("ghosts") {
         ghosts.set("overrides", Shape::Map(Box::new(Shape::named(OVERRIDE_FIELDS)), true));
@@ -2760,8 +2768,8 @@ pub fn with_written_by(doc: &Value, host: &str) -> Value {
     out
 }
 
-// The lens laid out from a surface list with the thicknesses given, for the paraxial focus of a state of the prescription.
-fn lens_at(surfaces: &[Value], thickness: &[f64]) -> Result<Lens, RigError> {
+// The surface list with the thicknesses given and vertexZ laid out from them.
+fn laid_out(surfaces: &[Value], thickness: &[f64]) -> Vec<Value> {
     let mut list = surfaces.to_vec();
     let mut z = 0.0;
     for (s, &t) in list.iter_mut().zip(thickness) {
@@ -2771,7 +2779,23 @@ fn lens_at(surfaces: &[Value], thickness: &[f64]) -> Result<Lens, RigError> {
         }
         z += t;
     }
-    serde_json::from_value(json!({ "surfaces": list })).map_err(|e| RigError(format!("lens: {e}")))
+    list
+}
+
+// The lens laid out from a surface list with the thicknesses given, for the paraxial focus of a state of the prescription.
+fn lens_at(surfaces: &[Value], thickness: &[f64]) -> Result<Lens, RigError> {
+    serde_json::from_value(json!({ "surfaces": laid_out(surfaces, thickness) })).map_err(|e| RigError(format!("lens: {e}")))
+}
+
+// The lens laid out from a surface list with the thicknesses given, followed by the plates of sensor.stack laid out in front of a set sensor plane (stack_surfaces); None when the first plate does not lie behind the last surface.
+fn lens_with_plates(surfaces: &[Value], thickness: &[f64], plates: &[Value]) -> Result<Option<Lens>, RigError> {
+    let mut list = laid_out(surfaces, thickness);
+    let last = num(get(list.last(), "vertexZ")).unwrap_or(0.0);
+    if !(num(get(plates.first(), "vertexZ")).unwrap_or(f64::NEG_INFINITY) > last) {
+        return Ok(None);
+    }
+    with_plates(&mut list, plates.to_vec());
+    serde_json::from_value(json!({ "surfaces": list })).map(Some).map_err(|e| RigError(format!("lens: {e}")))
 }
 
 // Distance from the last surface to the paraxial image of an axial object at `distance` mm, for the thicknesses given.
@@ -2788,9 +2812,16 @@ fn best_back_focus(surfaces: &[Value], thickness: &[f64], distance: f64, iris: (
     Ok(best_focus_z(&lens, distance, AUTO_FOCUS_LAMBDA_NM, Some(iris)).map_err(RigError)? - last)
 }
 
+// The iris section of a document, an integral number such as 6.0 read into an integer field (integral_numbers).
+fn iris_of(out: &Value) -> Result<Iris, RigError> {
+    let mut v = out["iris"].clone();
+    integral_numbers(&mut v);
+    serde_json::from_value(v).map_err(|e| RigError(format!("iris: {e}")))
+}
+
 // The iris the auto focus is found through: the rig's iris with the scale `open_f` over its f-number, at most 1, or with the scale, rotation, and roundness its mechanism gives that scale (crate::iris::mechanism_shape), as the trace applies it.
 fn focus_iris(out: &Value, open_f: f64) -> Result<(Iris, f64), RigError> {
-    let mut iris: Iris = serde_json::from_value(out["iris"].clone()).map_err(|e| RigError(format!("iris: {e}")))?;
+    let mut iris = iris_of(out)?;
     let circle = (open_f / iris.f_number).min(1.0);
     let mut scale = circle;
     if truthy(out.pointer("/iris/mechanism/enabled")) {
@@ -2849,8 +2880,8 @@ fn motion_root(f: &dyn Fn(f64) -> Result<f64, RigError>, lo: f64, hi: f64, start
     Ok(None)
 }
 
-// The closest focus of a lens at its full travel: the distance in mm, farther than `asked`, whose image `image` (at the full travel, against the sensor) brings to the sensor.
-// The root is sought in the inverse distance between infinity and `asked` by the Illinois form of regula falsi (Dowell and Jarratt 1971); None when the image does not change sign there.
+// The closest focus of a lens at an end of its travel: the distance in mm, farther than `asked`, whose image `image` (at that end, against the sensor) brings to the sensor.
+// The root is sought in the inverse distance between infinity and `asked` by the Illinois form of regula falsi (Dowell and Jarratt 1971); None when the image does not change sign there, or when the change of sign is not a root, the image ending farther than MOTION_TOLERANCE_MM from the sensor.
 fn closest_focus(image: &dyn Fn(f64) -> Result<f64, RigError>, asked: f64) -> Result<Option<f64>, RigError> {
     if !(asked.is_finite() && asked > 0.0) {
         return Ok(None);
@@ -2867,6 +2898,7 @@ fn closest_focus(image: &dyn Fn(f64) -> Result<f64, RigError>, asked: f64) -> Re
         }
         if g0.abs() <= MOTION_TOLERANCE_MM {
             x1 = x0;
+            g1 = g0;
             break;
         }
         let c = (x0 * g1 - x1 * g0) / (g1 - g0);
@@ -2880,7 +2912,15 @@ fn closest_focus(image: &dyn Fn(f64) -> Result<f64, RigError>, asked: f64) -> Re
         x1 = c;
         g1 = fc;
     }
-    Ok((x1 > 0.0).then(|| 1.0 / x1))
+    Ok((x1 > 0.0 && g1.abs() <= MOTION_TOLERANCE_MM).then(|| 1.0 / x1))
+}
+
+// The slope of the axial paraxial ray of the y z section behind the last surface, for an object at `distance` mm in front of the first vertex at 550 nm; it is 0 where the image lies at infinity (crate::sensor::focus_z).
+fn exit_slope(lens: &Lens, distance: f64) -> Result<f64, RigError> {
+    let n = crate::trace::medium_indices(lens, AUTO_FOCUS_LAMBDA_NM).map_err(|e| RigError(e.to_string()))?;
+    let at_infinity = !distance.is_finite() || distance >= crate::sensor::INFINITE_DISTANCE_MM;
+    let nu0 = if at_infinity { 0.0 } else { n[0] / distance };
+    Ok(crate::sensor::paraxial_segment(&lens.surfaces, &n, 0, lens.surfaces.len(), 1.0, nu0, crate::sensor::Section::Y).nu)
 }
 
 // The root of f nearest `start` in [lo, hi]: start itself when f is within MOTION_TOLERANCE_MM there, else the first change of sign met stepping outward from start to both sides at once, in steps of the range over MOTION_SEARCH_STEPS, refined by regula falsi; None without one.
@@ -2936,9 +2976,13 @@ fn nearest_root(f: &dyn Fn(f64) -> Result<f64, RigError>, lo: f64, hi: f64, star
     }
 }
 
-// Per gap of lens.focus, the distance between its two surfaces at the edge less their distance at the vertices: the sag of the surface behind the gap less the sag of the surface in front, at the smaller of their semi diameters, the least over the x and y directions.
-// A gap whose thickness plus this offset falls below 0 has the edges of its surfaces pass through each other.
-fn edge_offsets(surfaces: &[Value], thickness: &[f64], rates: &[(usize, f64)]) -> Result<Vec<f64>, RigError> {
+// Steps of the height from the vertex to the edge at which a gap's clearance is sampled.
+const CLEARANCE_STEPS: usize = 32;
+
+// Per gap of lens.focus, the least distance between its two surfaces over their common aperture less their distance at the vertices: the sag of the surface behind the gap less the sag of the surface in front, the least over the vertex, the edge, and the heights between at steps of the edge over CLEARANCE_STEPS, along the x and y directions, at most 0.
+// The edge is the smaller of their semi diameters.
+// A gap whose thickness plus this offset falls below 0 has its surfaces pass through each other.
+fn gap_clearances(surfaces: &[Value], thickness: &[f64], rates: &[(usize, f64)]) -> Result<Vec<f64>, RigError> {
     let lens = lens_at(surfaces, thickness)?;
     let sag = |s: &crate::lens::Surface, x: f64, y: f64| surface_sag_z(s, x, y) - s.vz();
     Ok(rates
@@ -2946,9 +2990,19 @@ fn edge_offsets(surfaces: &[Value], thickness: &[f64], rates: &[(usize, f64)]) -
         .map(|&(k, _)| {
             let (front, back) = (&lens.surfaces[k], &lens.surfaces[k + 1]);
             let h = front.semi_diameter.min(back.semi_diameter);
-            [(h, 0.0), (0.0, h)].iter().map(|&(x, y)| sag(back, x, y) - sag(front, x, y)).filter(|d| d.is_finite()).fold(f64::INFINITY, f64::min)
+            let edge = [(h, 0.0), (0.0, h)].iter().map(|&(x, y)| sag(back, x, y) - sag(front, x, y)).filter(|d| d.is_finite()).fold(f64::INFINITY, f64::min);
+            // The heights inside the edge, the vertex included, where the surfaces may meet first.
+            let inside = (0..CLEARANCE_STEPS)
+                .flat_map(|i| {
+                    let r = h * i as f64 / CLEARANCE_STEPS as f64;
+                    [(r, 0.0), (0.0, r)]
+                })
+                .map(|(x, y)| sag(back, x, y) - sag(front, x, y))
+                .filter(|d| d.is_finite())
+                .fold(f64::INFINITY, f64::min);
+            if edge <= inside { edge } else { inside }
         })
-        .map(|d| if d.is_finite() { d } else { 0.0 })
+        .map(|d| if d.is_finite() { d.min(0.0) } else { 0.0 })
         .collect())
 }
 
@@ -2964,7 +3018,8 @@ fn motion_gap(surfaces: &[Value], v: Option<&Value>, at: &str) -> Result<usize, 
 // Moves the lens's groups: sets the thickness of every air gap that lens.zoom and lens.focus name, on the surface list of a rig whose plates are dropped (docs/schema/motion.md).
 // lens.zoom: {position in [0, 1], gaps: [{surface, values}], compensator: {grow, shrink}}; a gap's thickness is its values, tabulated at equal steps of the position, read linearly at the position.
 // With a compensator the thickness of surface `grow` takes a shift and that of `shrink` its opposite, solved so the paraxial image of an axial point at infinity lies as far behind the last surface as at position 0.
-// lens.focus: {gaps: [{surface, rate}]}; each gap's thickness takes rate times a travel solved so the image of an axial point at sensor.focusDistanceMm on the plane of sensor.focusPlane lies on the sensor: as far behind the last surface as the image of infinity without travel for sensor.z "auto", and on the plane of a set sensor.z, measured from the first vertex of the prescription as moved, otherwise.
+// lens.focus: {gaps: [{surface, rate}]}; each gap's thickness takes rate times a travel solved so the image of an axial point at sensor.focusDistanceMm on the plane of sensor.focusPlane lies on the sensor: as far behind the last surface as the image of infinity without travel for sensor.z "auto", and on the plane of a set sensor.z, measured from the first vertex of the prescription as moved and through the plates of sensor.stack, otherwise.
+// The travel may be negative, behind the infinity position, down to where a gap that closes that way shuts.
 // A gap of lens.focus that lens.zoom does not set takes its thickness without travel from its own `rest`, which the first normalization fills from the surface.
 // The travel is written to lens.focus.travel and the compensator's shift to lens.zoom.shift, and each is where its next solve starts; lens.focus.openFNumber takes the wide open f-number of the prescription without travel, and lens.focus.squeeze its anamorphic squeeze (lens_squeeze in sensor.rs).
 fn move_groups(out: &mut Value) -> Result<(), RigError> {
@@ -3040,7 +3095,7 @@ fn move_groups(out: &mut Value) -> Result<(), RigError> {
         }
     }
     let mut travel = 0.0;
-    // The distance asked for and the closest focus, in mm, when the asked distance lies closer than the full travel reaches.
+    // The distance asked for and the closest focus, in mm, when the asked distance lies closer than the travel reaches.
     let mut clamp: Option<(f64, f64)> = None;
     let mut open = 0.0;
     let mut squeeze = 1.0;
@@ -3069,9 +3124,10 @@ fn move_groups(out: &mut Value) -> Result<(), RigError> {
         // A document clamped before holds the closest focus in sensor.focusDistanceMm and the distance asked for in lens.focus.clamp, which is asked for again while focusDistanceMm still holds that closest focus.
         let held = get(Some(fc), "clamp");
         let asked = num(out.pointer("/sensor/focusDistanceMm")).unwrap_or(inf);
-        let distance = match (num(get(held, "requestedMm")), num(get(held, "closestMm"))) {
-            (Some(r), Some(c)) if (asked - c).abs() <= 1e-9 * c.abs().max(1.0) => r,
-            _ => asked,
+        // held_closest is the closest focus such a document holds.
+        let (distance, held_closest) = match (num(get(held, "requestedMm")), num(get(held, "closestMm"))) {
+            (Some(r), Some(c)) if (asked - c).abs() <= 1e-9 * c.abs().max(1.0) => (r, Some(c)),
+            _ => (asked, None),
         };
         let set_z = num(out.pointer("/sensor/z")).unwrap_or(0.0);
         let base = t.clone();
@@ -3091,19 +3147,35 @@ fn move_groups(out: &mut Value) -> Result<(), RigError> {
             }
             s
         };
-        // The travel runs from 0 to where a closing gap shuts at its edge, or to the length of the lens when no gap closes.
+        // The travel runs forward from 0 to where a gap that closes with positive travel shuts, and back from 0 to where a gap that closes with negative travel shuts, or to the length of the lens either way when no gap closes that way.
+        // A gap shuts where its surfaces first meet over their common aperture (gap_clearances).
         let total: f64 = base.iter().sum();
         let mut reach = total.max(1.0);
-        let edge = edge_offsets(&surfaces, &base, &rates)?;
-        for (&(k, r), &e) in rates.iter().zip(&edge) {
+        let mut back = -total.max(1.0);
+        let clearance = gap_clearances(&surfaces, &base, &rates)?;
+        for (&(k, r), &c) in rates.iter().zip(&clearance) {
             if r < 0.0 {
-                reach = reach.min(((base[k] + e) / -r).max(0.0));
+                reach = reach.min(((base[k] + c) / -r).max(0.0));
+            } else {
+                back = back.max((-(base[k] + c) / r).min(0.0));
             }
         }
+        // A set sensor.z with sensor.stack takes the image through the plates laid out in front of it, as the sensor receives it.
+        let plates = if auto { vec![] } else { stack_surfaces(&out["sensor"], set_z) };
         // For sensor.z "auto" the image keeps its distance behind the last surface; a set sensor.z is a plane of the prescription as moved, measured from the first vertex.
         // The paraxial image finds a start near the root, then the plane of sensor.focusPlane is solved from there.
         let image_with = |x: f64, d: f64, best: bool| -> Result<f64, RigError> {
             let s = moved(x);
+            if !plates.is_empty() {
+                // A state whose last surface lies at or behind the first plate has no image on the sensor.
+                let Some(lens) = lens_with_plates(&surfaces, &s, &plates)? else { return Ok(f64::NAN) };
+                let z = if best && !paraxial_plane {
+                    best_focus_z(&lens, d, AUTO_FOCUS_LAMBDA_NM, Some((&iris, scale))).map_err(RigError)?
+                } else {
+                    focus_z(&lens, d, AUTO_FOCUS_LAMBDA_NM).map_err(|e| RigError(e.to_string()))?
+                };
+                return Ok(z - set_z);
+            }
             let image = if best { image_at(&s, d)? } else { back_focus(&surfaces, &s, d)? };
             Ok(if auto { image - target } else { s[..s.len() - 1].iter().sum::<f64>() + image - set_z })
         };
@@ -3111,13 +3183,42 @@ fn move_groups(out: &mut Value) -> Result<(), RigError> {
         let start = num(get(Some(fc), "travel")).unwrap_or(0.0);
         let paraxial = |x: f64| image_of(x, false);
         let best = |x: f64| image_of(x, true);
-        let near = if best(start)?.abs() <= MOTION_TOLERANCE_MM { start } else { motion_root(&paraxial, 0.0, reach, start)?.unwrap_or(start) };
-        travel = match nearest_root(&best, 0.0, reach, near)? {
-            Some(x) => x,
-            None => {
-                // A distance closer than the full travel reaches renders at the closest focus: the distance whose image the full travel brings to the sensor.
-                let closest = closest_focus(&|d: f64| image_with(reach, d, true), distance)?
-                    .ok_or_else(|| RigError("lens.focus: no travel of its gaps brings sensor.focusDistanceMm to the sensor".into()))?;
+        // A document clamped before whose stored travel, at an end of the travel, still brings the closest focus it holds to the sensor keeps that travel and its clamp.
+        let kept = match held_closest {
+            Some(c) if (start == reach || start == back) && image_with(start, c, true)?.abs() <= MOTION_TOLERANCE_MM => Some(c),
+            _ => None,
+        };
+        // Otherwise the root in front of the infinity position, from 0 to the forward end, else the root behind it, from the back end to 0, each the root nearest the stored travel.
+        let mut root = None;
+        if kept.is_none() {
+            let held_start = best(start)?.abs() <= MOTION_TOLERANCE_MM;
+            let near = if held_start { start } else { motion_root(&paraxial, 0.0, reach, start)?.unwrap_or(start) };
+            root = nearest_root(&best, 0.0, reach, near)?;
+            if root.is_none() {
+                let near = if held_start { start } else { motion_root(&paraxial, back, 0.0, start)?.unwrap_or(start) };
+                root = nearest_root(&best, back, 0.0, near)?;
+            }
+        }
+        travel = match (kept, root) {
+            (Some(c), _) => {
+                clamp = Some((distance, c));
+                start
+            }
+            (None, Some(x)) => x,
+            (None, None) => {
+                // A distance closer than the travel reaches renders at the closest focus: the distance whose image the end of the travel brings to the sensor, the forward end, else the back end.
+                // An end focuses a distance only through a real image: its paraxial image keeps its side of infinity from an object at infinity to that distance, with no pole between.
+                let mut closest = None;
+                for end in [reach, back] {
+                    if let Some(c) = closest_focus(&|d: f64| image_with(end, d, true), distance)? {
+                        let lens = lens_at(&surfaces, &moved(end))?;
+                        if exit_slope(&lens, inf)? * exit_slope(&lens, c)? > 0.0 {
+                            closest = Some((end, c));
+                            break;
+                        }
+                    }
+                }
+                let (end, closest) = closest.ok_or_else(|| RigError("lens.focus: no travel of its gaps brings sensor.focusDistanceMm to the sensor".into()))?;
                 // A closest focus held from before within the solve's precision is kept, so the rig normalizes to itself.
                 let closest = match num(get(held, "closestMm")) {
                     Some(c) if (c - closest).abs() <= 1e-6 * closest => c,
@@ -3127,11 +3228,11 @@ fn move_groups(out: &mut Value) -> Result<(), RigError> {
                 if (closest - distance).abs() > 1e-6 * distance {
                     clamp = Some((distance, closest));
                 }
-                reach
+                end
             }
         };
         t = moved(travel);
-        if rates.iter().zip(&edge).any(|(&(k, _), &e)| t[k] + e < -MOTION_TOLERANCE_MM) {
+        if rates.iter().zip(&clearance).any(|(&(k, _), &c)| t[k] + c < -MOTION_TOLERANCE_MM) {
             return Err(RigError("lens: a moving group runs into its neighbor".into()));
         }
     }
@@ -3229,7 +3330,7 @@ pub fn normalize_rig_value(rig: &Value) -> Result<Value, RigError> {
         lens.remove("irisScale");
     }
     if truthy(out.pointer("/iris/mechanism/enabled")) {
-        let iris: Iris = serde_json::from_value(out["iris"].clone()).map_err(|e| RigError(format!("iris: {e}")))?;
+        let iris = iris_of(&out)?;
         let para = crate::sensor::paraxial_trace(&lens_only, AUTO_FOCUS_LAMBDA_NM).map_err(|e| RigError(e.to_string()))?;
         let mut plain = lens_only.clone();
         plain.extra.remove("irisScale");

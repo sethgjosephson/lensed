@@ -133,7 +133,7 @@ export function rigPaths(rig) {
 }
 
 // Returns the probe context and iris opening for a rig, with the same expressions the renderer uses.
-// {entranceZ, startZ, sensorZ, lambdaNm} feed probeField; irisRadius is min(1, (efl / (2 entrance pupil radius)) / iris.fNumber) in stop UV units; sensor is {width, height} in mm.
+// {entranceZ, startZ, sensorZ, lambdaNm} feed probeField; irisRadius is min(1, (efl / (2 entrance pupil radius)) / iris.fNumber) in stop UV units, or the scale an iris mechanism wrote to lens.irisScale; sensor is {width, height} in mm.
 export function fieldContext(rig) {
   return wasm().cutoff_field_context(JSON.stringify(rig));
 }

@@ -35,6 +35,12 @@ export function platePixelEmitter(rig, width, height, col, row, radiusPx, radian
   return JSON.parse(wasm().sources_plate_pixel_emitter(JSON.stringify(rig), width, height, col, row, radiusPx, radiance[0], radiance[1], radiance[2]));
 }
 
+// The emitter of a host's manual source: a disk of radiusPx pixels around continuous pixel (col, row) of the host's frame of cols by rows pixels, of linear radiance, with manualIndex `index`, as lensed-session's add_manual_source makes it for the host's render (lensed_pack::optics::host_manual_emitter).
+// The rig takes the host's frame as the host's sensor size sets it, the direction is the one whose direct path image lands on the pixel, and pixelCount makes it a source on the frame, which draws its flares and not a disk of its own while a plate is loaded.
+export function hostManualEmitter(rig, cols, rows, col, row, radiusPx, radiance, index = 0) {
+  return JSON.parse(wasm().sources_host_manual_emitter(JSON.stringify(rig), cols, rows, col, row, radiusPx, radiance[0], radiance[1], radiance[2], index));
+}
+
 // The sources of a host's Plate + 3D choice: the scene's emitters, and each plate emitter that lies further than radiusDeg beyond the disk of every scene emitter.
 // A plate emitter within radiusDeg plus a scene emitter's angular radius of its direction is the same light, which draws once, from the scene; the other plate emitters (practicals, reflections) are kept.
 // The plate's emitters come first, in their order, then the scene's.

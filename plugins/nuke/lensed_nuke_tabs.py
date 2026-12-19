@@ -108,8 +108,7 @@ def auto_number(group, path, doc=None, ov=None):
     if path == "iris.barrelRadius":
         stop = next((s for s in surfaces if isinstance(s, dict) and s.get("type") == "stop"), None)
         return float(stop["semiDiameter"]) if stop and isinstance(stop.get("semiDiameter"), (int, float)) else None
-    width = float(lensed_rig.value(group, "sensor.width", doc, ov) or 36.0)
-    height = _frame_height(group, width)
+    width, height = _frame_size(group, merged, float(lensed_rig.value(group, "sensor.width", doc, ov) or 36.0))
     if path in ("sensor.activeArea.widthMm", "sensor.activeArea.heightMm"):
         return width if path.endswith("widthMm") else height
     if path == "lens.hood.openingRadiusMm" and surfaces and isinstance(surfaces[0].get("semiDiameter"), (int, float)):
@@ -121,17 +120,12 @@ def auto_number(group, path, doc=None, ov=None):
     return None
 
 
-def _frame_height(group, width):
-    """The sensor height the plugin renders with for a sensor width on the Source's format (frame_sensor_height of engine/lensed-core/src/sensor.rs): the lens's nominal squeeze for a desqueezed plate, square pixels for a squeezed one.
-    Without the plugin's export it is the width at the format's aspect."""
-    source = group.input(0)
-    fmt = source.format() if source is not None else nuke.root().format()
-    cols, rows = max(1, fmt.width()), max(1, fmt.height())
-    # The node's Plate choice, or on Auto a plate of pixel aspect above 1.01 is a squeezed anamorphic plate, as the plugin reads its input.
-    choice = group["plate_squeeze"].value() if group.knob("plate_squeeze") is not None else "Auto"
-    squeezed = choice == "Squeezed anamorphic" or (choice == "Auto" and fmt.pixelAspect() > 1.01)
-    height = lnuke.frame_sensor_height(group, width, cols, rows, squeezed)
-    return height if height is not None else width * rows / float(cols)
+def _frame_size(group, merged, width):
+    """The sensor width and height the plugin renders the rig document `merged` with on the Source's format (frame_sensor_size of engine/lensed-core/src/sensor.rs): the lens's nominal squeeze for a desqueezed plate, square pixels for a squeezed one, and with sensor.turn a portrait frame turns the sensor of a spherical lens.
+    Without the plugin's export it is `width`, the rig's sensor width, and that width at the format's aspect."""
+    cols, rows, squeezed = lnuke.input_frame(group)
+    size = lnuke.frame_sensor_size(group, cols, rows, squeezed, merged)
+    return size if size is not None else (width, width * rows / float(cols))
 
 
 def _last_vertex(group):
@@ -474,12 +468,13 @@ def sync_rig_knobs(group):
 
 
 def reset_to_lens(group):
-    """Removes every rig override of the node, so the tabs show and render the lens's own settings again."""
+    """Removes every rig override of the node, so the tabs show and render the lens's own settings again; Mechanism then follows the rig file."""
     import lensed_rig
     try:
         lensed_rig.clear_all(group)
     except RuntimeError as exc:
         nuke.message("Lensed: %s" % exc)
+    lnuke.follow_mechanism(group)
     sync_rig_knobs(group)
 
 

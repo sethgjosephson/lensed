@@ -118,6 +118,16 @@ fn field_values_take_the_override_then_the_rig_then_the_default() {
     assert!(same(&serde_json::from_str(&text).unwrap(), &json!(2.8)), "{text}");
 }
 
+// A fresh OpenFX or After Effects instance shows the values of the lens it opens: Mechanism on for a library lens, off for a rig file without the field.
+#[test]
+fn a_library_lens_shows_the_iris_mechanism_on() {
+    for lens in ["patents/photo/US004364644_Example01P.json", "dgauss.50mm.json"] {
+        let rig = std::fs::read_to_string(repo().join("lenses").join(lens)).unwrap();
+        assert_eq!(values(&rig, "", &["iris.mechanism.enabled"]), vec![json!(true)], "{lens}");
+    }
+    assert_eq!(values(r#"{"iris":{"blades":6}}"#, "", &["iris.mechanism.enabled"]), vec![json!(false)]);
+}
+
 #[test]
 fn merge_sets_and_clears_overrides() {
     assert_eq!(merge("", "", r#"{"iris":{"fNumber":4}}"#).unwrap(), r#"{"iris":{"fNumber":4}}"#);
@@ -135,6 +145,17 @@ fn merge_sets_and_clears_overrides() {
     assert_eq!(merge("", "", r#"{"sensor":{"halation":{"tint":[0.5,0.25,0.125]}}}"#).unwrap(), r#"{"sensor":{"halation":{"tint":[0.5,0.25,0.125]}}}"#);
     assert_eq!(merge("", "", "[1]"), Err(LENSED_INVALID_ARGUMENT));
     assert_eq!(merge("", "{", "{}"), Err(LENSED_INVALID_ARGUMENT));
+}
+
+#[test]
+fn a_typed_sensor_size_keeps_the_sensor_from_turning() {
+    // A sensor width or height set as an override also sets sensor.turn false, as lensed_rig.set_value does.
+    assert_eq!(merge("", "", r#"{"sensor":{"width":24}}"#).unwrap(), r#"{"sensor":{"turn":false,"width":24}}"#);
+    assert_eq!(merge("", "", r#"{"sensor":{"height":30}}"#).unwrap(), r#"{"sensor":{"height":30,"turn":false}}"#);
+    // Cleared while the other size is still set, the override stays; with neither set, the lens's own sensor turns again.
+    let both = r#"{"sensor":{"height":30,"turn":false,"width":24}}"#;
+    assert_eq!(merge("", both, r#"{"sensor":{"width":null}}"#).unwrap(), r#"{"sensor":{"height":30,"turn":false}}"#);
+    assert_eq!(merge("", r#"{"sensor":{"turn":false,"width":24}}"#, r#"{"sensor":{"width":null}}"#).unwrap(), "");
 }
 
 #[test]

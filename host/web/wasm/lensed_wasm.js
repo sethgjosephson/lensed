@@ -2342,6 +2342,26 @@ export function sensor_curvature(kind, radius, radius_x, radius_y, axis, a2, x_s
 }
 
 /**
+ * The sensor width and height in millimeters for a frame of cols by rows pixels, from a sensor on a frame of own_cols by own_rows pixels (frame_size in lensed-core).
+ * @param {number} width
+ * @param {number} height
+ * @param {number} own_cols
+ * @param {number} own_rows
+ * @param {boolean | null | undefined} turn
+ * @param {number} squeeze
+ * @param {boolean} desqueezed_plate
+ * @param {number} cols
+ * @param {number} rows
+ * @returns {Float64Array}
+ */
+export function sensor_frame_size(width, height, own_cols, own_rows, turn, squeeze, desqueezed_plate, cols, rows) {
+    const ret = wasm.sensor_frame_size(width, height, own_cols, own_rows, isLikeNone(turn) ? 0xFFFFFF : turn ? 1 : 0, squeeze, desqueezed_plate, cols, rows);
+    var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v1;
+}
+
+/**
  * The paraxial ray [y, nu] after surfaces from..to-1, for surfaces given as seven numbers each and the index of each medium.
  * @param {Float64Array} surfaces
  * @param {Float64Array} n
@@ -2522,6 +2542,41 @@ export function sources_from_positions(rig_json, width, height, positions, posit
         return getStringFromWasm0(ptr5, len5);
     } finally {
         wasm.__wbindgen_free(deferred6_0, deferred6_1, 1);
+    }
+}
+
+/**
+ * The emitter of a host's manual source (`hostManualEmitter`), as JSON text: the rig takes the host's frame of cols by rows pixels as a host's sensor size sets it, and the emitter is the one lensed-session's add_manual_source makes of a disk of `radius_px` pixels around continuous pixel (col, row) (lensed_pack::optics::host_manual_emitter).
+ * @param {string} rig_json
+ * @param {number} cols
+ * @param {number} rows
+ * @param {number} col
+ * @param {number} row
+ * @param {number} radius_px
+ * @param {number} r
+ * @param {number} g
+ * @param {number} b
+ * @param {number} index
+ * @returns {string}
+ */
+export function sources_host_manual_emitter(rig_json, cols, rows, col, row, radius_px, r, g, b, index) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const ptr0 = passStringToWasm0(rig_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.sources_host_manual_emitter(ptr0, len0, cols, rows, col, row, radius_px, r, g, b, index);
+        var ptr2 = ret[0];
+        var len2 = ret[1];
+        if (ret[3]) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
 }
 

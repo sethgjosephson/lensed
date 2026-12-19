@@ -8,6 +8,7 @@
 // In the interactive mode a rig or emitter change that follows another within idleMs draws draft, and the frame is drawn at full quality once idleMs pass without a change; a single change draws at full quality.
 // Desqueeze is a view setting saved to localStorage under lensed.desqueeze: when on, the canvas is stretched horizontally by the lens's nominal squeeze (nominalSqueeze in core/sensor.js) times the sensor pixel's width over its height, so an anamorphic frame shows as it will look after desqueeze; renders and exports keep the frame's pixels.
 // A desqueezed plate (sources.plateSqueeze) already has pixels 1 / squeeze as wide as tall on the sensor, so the stretch is 1 for it.
+// A plate whose pixel aspect is not 1 (the host's input format in a host window, else the file's header) is stretched by its pixel aspect, as the host's viewer shows it (displaySqueeze).
 // The frame text shows the frame time, the emitter count, the quality (draft or full), "probing" while ghosts are placed from field probes that have not arrived yet, and "building lens blur" while the lens blur atlas is built.
 // The frame progress (ui/frameProgress.js) drives the frame text and the bar along the top edge of the image: a frame that takes longer than SHOW_DELAY_MS shows what is computed and how far along it is, and the text says whether the image is a draft or stale.
 // The native engine's progress is read from the frame server while a native frame is in flight (docs/APP.md, Frame progress); the browser engine reports packing and rendering without a fraction.
@@ -34,6 +35,13 @@ import { dofError, nativeFailureAction } from './nativeFailure.js';
 const NATIVE_SETTLE_MS = 250;
 // Longest time a native frame request waits for the frame before it to be painted before the viewport takes the next change.
 const NATIVE_WAIT_MS = 250;
+
+// The horizontal stretch of the view with desqueeze on: a plate's pixel aspect when it is known and not 1, else the lens's nominal squeeze times the sensor pixel's width over its height, and 1 when that is not finite or within 1e-3 of 1.
+export function displaySqueeze(nominal, sensor, pixelAspect = null) {
+  if (Number.isFinite(pixelAspect) && pixelAspect > 0 && Math.abs(pixelAspect - 1) > 1e-3) return pixelAspect;
+  const m = nominal * ((sensor.width / sensor.cols) / (sensor.height / sensor.rows));
+  return Number.isFinite(m) && m > 0 && Math.abs(m - 1) > 1e-3 ? m : 1;
+}
 
 export function createViewport(root, app) {
   const peakText = h('span', { class: 'num dim', style: { flexBasis: '92px' }, title: 'Brightest pixel of the last frame read back, linear before exposure, and its level in stops' });
@@ -241,12 +249,10 @@ export function createViewport(root, app) {
     }
   }
 
-  // Horizontal stretch of the view: the lens squeeze times the sensor pixel's width over its height, 1 when desqueeze is off or the frame is already desqueezed.
+  // Horizontal stretch of the view (displaySqueeze): the plate's pixel aspect, or the lens squeeze times the sensor pixel's width over its height; 1 when desqueeze is off or the frame is already desqueezed.
   function viewSqueeze() {
     if (!desqueezeOn) return 1;
-    const s = app.rig.sensor;
-    const m = nominalSqueeze(app.rig.lens) * ((s.width / s.cols) / (s.height / s.rows));
-    return Number.isFinite(m) && m > 0 && Math.abs(m - 1) > 1e-3 ? m : 1;
+    return displaySqueeze(nominalSqueeze(app.rig.lens), app.rig.sensor, app.plate?.pixelAspect ?? null);
   }
 
   // Applies the squeeze to the canvas width; refits when the displayed shape changed or `force` is set.
@@ -929,7 +935,11 @@ export function createViewport(root, app) {
       dirtyRig = true;
     }
     if (kinds.has('emitters')) dirtyEmitters = true;
-    if (kinds.has('plate')) loadPlate();
+    if (kinds.has('plate')) {
+      loadPlate();
+      // A plate of another pixel aspect changes the stretch without a rig edit.
+      if (app.rig) updateSqueeze(false);
+    }
     if (kinds.has('depth')) loadDepth();
     // A rig edit only the finishing stages read starts no draft period (upstreamKey); the native engine reads the exposure as a view setting (nativeScenePatch).
     let upstream = kinds.has('emitters');

@@ -200,8 +200,12 @@ fn raw_rig(entry: &Value) -> Option<Value> {
     let path = entry["path"].as_str().unwrap();
     // The fixture froze each lens file without moving groups: a file that has since gained lens.zoom or lens.focus is compared as the prescription it lists, at rest (engine/lensed-core/tests/motion.rs covers the motion).
     // A file that gained lens.zoom or lens.focus with sensor.z "auto", so the image follows the moving groups, is compared with the sensor plane the fixture froze.
+    // The fixture froze each lens file without the iris mechanism, which the lens files have switched on since: a file is compared with its iris as the fixture froze it, the mechanism left out (engine/lensed-core/tests/iris_mechanism.rs covers the mechanism).
     root().join(path).exists().then(|| {
         let mut rig = read_json(path);
+        if let Some(Value::Object(iris)) = rig.get_mut("iris") {
+            iris.remove("mechanism");
+        }
         paraxial_focus(&mut rig);
         let moved = rig.pointer("/lens/zoom").is_some() || rig.pointer("/lens/focus").is_some();
         if let Some(Value::Object(lens)) = rig.get_mut("lens") {

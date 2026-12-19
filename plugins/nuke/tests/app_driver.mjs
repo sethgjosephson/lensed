@@ -1,4 +1,5 @@
-// Drives the app window of a host link over the DevTools protocol: node app_driver.mjs <port> <read | edit | edit:<patch file> | cancel | accept> [text in the page address].
+// Drives the app window of a host link over the DevTools protocol: node app_driver.mjs <port> <read | edit | edit:<patch file> | sources:<choice> | cancel | accept> [text in the page address].
+// sources:<choice> picks plate, 3d, manual, or plate3d in the Quick tab's Sources dropdown, as an artist does, and prints the state after it.
 // Several app windows can share one WebView2 browser process and its port; the optional text picks the page whose address holds it, such as a node's link file name.
 // read prints the app's state as JSON; edit changes every setting of the quick panel and the rig the link carries and prints the state after it; accept and cancel press those buttons.
 // edit:<patch file> also sets the rig fields of a JSON file, {rig path: value}, after the lens change, as the rig panel sets them; a null value removes the field.
@@ -10,7 +11,8 @@ const [port, modeArg, match] = process.argv.slice(2);
 // The mode, and the patch file of edit:<file>, split at the first colon, since a Windows path holds one of its own.
 const at = modeArg.indexOf(':');
 const mode = at < 0 ? modeArg : modeArg.slice(0, at);
-const patch = at < 0 ? {} : JSON.parse(readFileSync(modeArg.slice(at + 1), 'utf8'));
+const arg = at < 0 ? '' : modeArg.slice(at + 1);
+const patch = mode === 'edit' && arg ? JSON.parse(readFileSync(arg, 'utf8')) : {};
 const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
 const page = targets.find((t) => t.type === 'page' && (!match || decodeURIComponent(t.url).includes(match)));
 if (!page) throw new Error(`no page with ${match} in its address`);
@@ -40,6 +42,14 @@ async function evaluate(expr) {
 const READ = `(async () => {
   const app = window.lensed;
   for (let i = 0; i < 100 && !(app && app.link && app.link.base); i++) await new Promise((r) => setTimeout(r, 200));
+  // The plate's sources are extracted after the link loads, so the state is read once the emitter count has held for 1.5 s, or after 20 s.
+  let count = app.emitters.length;
+  let steady = 0;
+  for (let i = 0; i < 100 && steady < 1500; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    steady = app.emitters.length === count ? steady + 250 : 0;
+    count = app.emitters.length;
+  }
   const mp = app.link.manualPx;
   const px = mp ? app.sources.manualPixels(mp.width, mp.height) : null;
   const rows = {};
@@ -57,6 +67,12 @@ const READ = `(async () => {
     rows,
     rig: JSON.parse(JSON.stringify(app.doc)),
     inputs: app.sources.inputs(),
+    sources: app.link.sources,
+    quick: (() => {
+      const sel = document.querySelector('select[data-doc="quick.sources"]');
+      const manual = document.querySelector('label[data-doc="quick.manual"]');
+      return { sources: sel && !sel.closest('.hidden') ? sel.value : null, manualShown: !!manual && !manual.closest('.hidden'), manualName: manual?.textContent.trim() };
+    })(),
     status: document.querySelector('#status')?.textContent.trim().replace(/\\s+/g, ' '),
   };
 })()`;
@@ -99,6 +115,14 @@ if (mode === 'read') {
 } else if (mode === 'edit') {
   await evaluate('window.__lensBefore = window.lensed.doc.name');
   await evaluate(EDIT);
+  console.log(JSON.stringify(await evaluate(READ)));
+} else if (mode === 'sources') {
+  await evaluate(`(async () => {
+    const sel = document.querySelector('select[data-doc="quick.sources"]');
+    sel.value = ${JSON.stringify(arg)};
+    sel.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 2500));
+  })()`);
   console.log(JSON.stringify(await evaluate(READ)));
 } else if (mode === 'accept' || mode === 'cancel') {
   const rect = await evaluate(`(() => { const r = document.getElementById('cmd-link-${mode}').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);

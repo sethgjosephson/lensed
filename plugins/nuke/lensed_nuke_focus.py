@@ -3,6 +3,7 @@
 Import lensed_nuke, which holds every name of this module, not this module.
 """
 
+import copy
 import ctypes
 import json
 import math
@@ -67,11 +68,11 @@ def _engine():
             if frame is not None:
                 frame.argtypes = [ctypes.c_char_p] + [ctypes.POINTER(ctypes.c_double)] * 3
                 frame.restype = ctypes.c_int
-            # LensedFrameSensorHeight is in bundles built with the host frame's sensor height; an older bundle leaves it out.
-            height = getattr(lib, "LensedFrameSensorHeight", None)
-            if height is not None:
-                height.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_double)]
-                height.restype = ctypes.c_int
+            # LensedFrameSensorSize is in bundles built with sensor.turn; an older bundle leaves it out.
+            size = getattr(lib, "LensedFrameSensorSize", None)
+            if size is not None:
+                size.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+                size.restype = ctypes.c_int
             # LensedLensSqueeze is in bundles built with lens.squeeze; an older bundle leaves it out.
             squeeze = getattr(lib, "LensedLensSqueeze", None)
             if squeeze is not None:
@@ -299,8 +300,10 @@ def _rig_focal(group, doc):
 
 
 def focus_constants(group, doc=None):
-    """The values the setup views read from the rig: focal length (mm), wide open f-number, and sensor width (mm)."""
+    """The values the setup views read from the rig: focal length (mm), wide open f-number, and sensor width (mm).
+    The sensor width is the one the plugin renders the Source's frame with (frame_sensor_size), which a portrait frame turns; with `doc` given, or without the plugin's export, it is the rig's sensor.width."""
     import lensed_rig
+    own = doc is None
     doc = lensed_rig.rig_document(group) if doc is None else doc
     meta = (doc or {}).get("meta") or {}
     aperture = (meta.get("tags") or {}).get("aperture") or {}
@@ -309,6 +312,10 @@ def focus_constants(group, doc=None):
     if isinstance(open_n, (list, tuple)):
         open_n = open_n[0]
     width = lensed_rig.value(group, "sensor.width", doc) or 36.0
+    if own:
+        size = frame_sensor_size(group, *input_frame(group))
+        if size is not None:
+            width = size[0]
     return _rig_focal(group, doc) or 50.0, float(open_n), float(width)
 
 
@@ -361,10 +368,11 @@ def _center_focus_point(group):
 # w is the inverse depth in 1/mm, 0 at infinity, read as the plugin reads the depth (plugins/ofx/src/lensed_ofx_render.cpp).
 _W = ("Ar > 0 ? (parent.depth_inverse ? Ar / parent.focus_unit_mm : 1 / (Ar * parent.focus_unit_mm)) : 0", "w")
 # r is the thin lens blur radius in output pixels, negative in front of the focus: f^2 / (2 N (S - f)) (1 - S w) times the output pixels per mm of the sensor; the output frame is the image's width less the depth layers' overscan.
+# N is the f-number the render uses: f-number, or the wide open f-number when f-number asks for a wider opening than the lens has.
 # S is the depth the lens is focused on at the frame: Focus distance (mm) plus the hidden offset focus_depth_mm.
 _PX_PER_MM = "(width / (1 + 2 * parent.rig_depthOfField_plateOverscan) / parent.focus_sensor_w)"
 _S = "(parent.rig_sensor_focusDistanceMm + parent.focus_depth_mm)"
-_R = ("(w < 1e30 ? parent.focus_efl * parent.focus_efl / (2 * parent.rig_iris_fNumber * max(%s - parent.focus_efl, 1e-3)) * (1 - %s * w) : 0) * %s" % (_S, _S, _PX_PER_MM), "r")
+_R = ("(w < 1e30 ? parent.focus_efl * parent.focus_efl / (2 * max(parent.rig_iris_fNumber, parent.focus_open_n) * max(%s - parent.focus_efl, 1e-3)) * (1 - %s * w) : 0) * %s" % (_S, _S, _PX_PER_MM), "r")
 # l is the shade the views draw the image with, from its luminance.
 _L = ("0.25 + 0.75 * clamp(0.2126 * Br + 0.7152 * Bg + 0.0722 * Bb, 0, 1)", "l")
 # h is the hue of the depth band of the depth of field stage: bands of depthOfField.bandPx in blur radius of the lens open and focused at infinity, f^2 / (2 N_open) w (docs/schema/depthoffield.md, Convolution).
@@ -516,24 +524,36 @@ def lens_squeeze(doc):
     return out.value
 
 
-def frame_sensor_height(group, width, cols, rows, squeezed):
-    """The sensor height in mm the plugin renders the Group's rig with on a frame of cols by rows pixels and a sensor width in mm (LensedFrameSensorHeight of the plugin), or None without the plugin's export.
-    squeezed says the input is a squeezed anamorphic plate; a desqueezed one takes the lens's nominal squeeze."""
+def input_frame(group):
+    """The frame the plugin renders: the Source's format in pixels and whether it holds a squeezed anamorphic plate, (cols, rows, squeezed).
+    The node's Plate choice, or on Auto a plate of pixel aspect above 1.01 is a squeezed anamorphic plate, as the plugin reads its input."""
+    source = group.input(0)
+    fmt = source.format() if source is not None else nuke.root().format()
+    choice = group["plate_squeeze"].value() if group.knob("plate_squeeze") is not None else "Auto"
+    squeezed = choice == "Squeezed anamorphic" or (choice == "Auto" and fmt.pixelAspect() > 1.01)
+    return max(1, fmt.width()), max(1, fmt.height()), squeezed
+
+
+def frame_sensor_size(group, cols, rows, squeezed, doc=None):
+    """The sensor width and height in mm the plugin renders a rig with on a frame of cols by rows pixels (LensedFrameSensorSize of the plugin, frame_sensor_size of engine/lensed-core/src/sensor.rs), or None without the plugin's export.
+    doc is the rig document with its overrides, the Group's own (lensed_rig.merged_rig) when None; squeezed says the input is a squeezed anamorphic plate, and a desqueezed one takes the lens's nominal squeeze.
+    With sensor.turn a portrait frame turns the sensor of a spherical lens, so the width can differ from sensor.width."""
     import lensed_rig
     lib = _engine()
-    fn = getattr(lib, "LensedFrameSensorHeight", None) if lib is not None else None
+    fn = getattr(lib, "LensedFrameSensorSize", None) if lib is not None else None
     if fn is None:
         return None
     try:
-        doc = lensed_rig.merged_rig(group)
+        doc = copy.deepcopy(lensed_rig.merged_rig(group) if doc is None else doc)
     except Exception:
         return None
-    doc.setdefault("sensor", {})["width"] = float(width)
     doc.setdefault("sources", {})["plateSqueeze"] = "squeezed" if squeezed else "desqueezed"
-    out = ctypes.c_double()
-    if fn(json.dumps(doc).encode("utf-8"), int(cols), int(rows), ctypes.byref(out)) != 0 or not (math.isfinite(out.value) and out.value > 0.0):
+    width, height = ctypes.c_double(), ctypes.c_double()
+    if fn(json.dumps(doc).encode("utf-8"), int(cols), int(rows), ctypes.byref(width), ctypes.byref(height)) != 0:
         return None
-    return out.value
+    if not all(math.isfinite(v.value) and v.value > 0.0 for v in (width, height)):
+        return None
+    return width.value, height.value
 
 
 def lens_fov(group, doc=None):
@@ -544,8 +564,30 @@ def lens_fov(group, doc=None):
     return math.degrees(2.0 * math.atan(width / (2.0 * focal))) if focal > 0 else 0.0
 
 
+def format_f_number(v):
+    """An f-number as the warnings show it: two decimals below 10 and one above, without trailing zeros (f_number_warning of engine/lensed-session)."""
+    text = "%.*f" % (2 if v < 10.0 else 1, v)
+    return text.rstrip("0").rstrip(".")
+
+
+def f_number_note(group):
+    """The amber line of an f-number below the lens's wide open one at the current frame, which the render opens to wide open (f_number_warning of engine/lensed-session), or ""."""
+    knob = group.knob("rig_iris_fNumber")
+    if knob is None:
+        return ""
+    try:
+        asked = float(knob.value())
+        open_n = focus_constants(group)[1]
+    except Exception:
+        return ""
+    if not (open_n > 0.0 and asked < open_n) or format_f_number(asked) == format_f_number(open_n):
+        return ""
+    return "<br><font color=#e0a13a>f/%s is below the lens's wide open f/%s; rendered at f/%s.</font>" % (format_f_number(asked), format_f_number(open_n), format_f_number(open_n))
+
+
 def update_plate_info(group):
-    """Shows the plate camera's field of view against the frame's at the lens's focus on the Lensed tab, and enables Fit to plate only while the metadata gives one."""
+    """Shows the plate camera's field of view against the frame's at the lens's focus on the Lensed tab, and enables Fit to plate only while the metadata gives one.
+    An f-number below the lens's wide open one adds an amber line (f_number_note)."""
     knob = group.knob("plate_info")
     if knob is None:
         return
@@ -558,7 +600,7 @@ def update_plate_info(group):
     except Exception:
         lens = 0.0
     if cam is None:
-        knob.setValue("Plate camera: no camera metadata on the Source input. Lens at focus: %.1f deg across." % lens)
+        knob.setValue("Plate camera: no camera metadata on the Source input. Lens at focus: %.1f deg across.%s" % (lens, f_number_note(group)))
         return
     text = "Plate camera: %.1f deg across. Lens at focus: %.1f deg across." % (cam["fovX"], lens)
     if lens and abs(lens - cam["fovX"]) > FIT_TOLERANCE * cam["fovX"]:
@@ -572,7 +614,7 @@ def update_plate_info(group):
     reach = coverage(group, cam)
     if reach is not None and reach["frame"] > reach["lens"] + COVERAGE_MARGIN_DEG:
         text += "<br><font color=#e0a13a>The frame's corners reach %.1f deg off axis; the lens's %.4g mm image circle covers %.1f deg.</font>" % (reach["frame"], reach["circle"], reach["lens"])
-    knob.setValue(text)
+    knob.setValue(text + f_number_note(group))
 
 
 # The width and image circle diagonal in mm of each lens format tag (meta.tags.format): the format's frame width, and the covered image circle of FORMAT_IMAGE_HEIGHT_TABLE in core/tags.js.
@@ -622,13 +664,12 @@ def recommended_focal(group, cam=None):
 
 def coverage(group, cam):
     """The frame corner's angle off axis at the lens's focus against the angle the lens's image circle covers focused at infinity, in degrees: {"frame", "lens", "circle"}, or None without a known format or the plugin's export.
-    The frame's aspect comes from the plate camera (cam, plate_camera), since asking the Group for its own size from its knobChanged makes Nuke's window wait on itself."""
-    import lensed_rig
+    The frame's width is the sensor width the plugin renders with (focus_constants), which a portrait frame turns; its aspect comes from the plate camera (cam, plate_camera), since asking the Group for its own size from its knobChanged makes Nuke's window wait on itself."""
     fmt = lens_format(group)
     f = frame_focal(group)
     if fmt is None or f is None or cam is None or cam["tanX"] <= 0.0:
         return None
-    width = float(lensed_rig.value(group, "sensor.width") or 0.0)
+    width = focus_constants(group)[2]
     height = width * cam["tanY"] / cam["tanX"]
     frame = math.degrees(math.atan(math.hypot(width, height) / (2.0 * f["focus"])))
     lens = math.degrees(math.atan(fmt["circle"] / (2.0 * f["efl"])))

@@ -138,6 +138,11 @@ const char *const kParamRowsVersion = "rowsVersion";
 const int kRowsVersion = 1;
 // The hidden marker of the placement of the positions whose default is a fraction of the frame: 0 before it, 1 after (placeFractionDefaults).
 const char *const kParamFractionsPlaced = "fractionsPlaced";
+// The hidden marker of the iris mechanism: 0 on an instance saved before 0.1.2, 1 when Mechanism follows the rig file, 2 when a rig override keeps it off (keepMechanism).
+const char *const kParamMechanismState = "mechanismState";
+enum MechanismState { kMechanismUnset = 0, kMechanismFollows = 1, kMechanismKeptOff = 2 };
+// The rig path of the iris mechanism's switch, which every lens file of the library sets on.
+const char *const kMechanismPath = "iris.mechanism.enabled";
 // The view rows the engine lets switch a rig section off but not on (VIEW_ROWS of lensed-session): a saved project with Switch sections on renders them as Enable and the rig's own.
 const char *const kOnlyOffRows[] = {"contamination", "edgeScatter", "noise", "grain", "sensorResponse"};
 
@@ -296,6 +301,16 @@ int rowIndex(const std::string &key);
 std::vector<int> convertedRows(const std::vector<int> &enable, bool switchSections, const std::vector<bool> &on);
 // Converts the layer rows of an instance once (the hidden Rows version marker): the rule for a saved project, then the first look for a new one; `keep` names a parameter the conversion leaves as it is.
 void convertRows(OfxImageEffectHandle effect, Instance &inst, const char *keep = nullptr);
+// Whether an instance holds what a new one holds: Switch sections off, no rig overrides, and the first look's sources and manual source.
+bool freshInstance(OfxImageEffectHandle effect);
+// The rig overrides with iris.mechanism.enabled false added, when the rig file under the overrides has the mechanism on and the overrides do not set it; false when nothing is added.
+bool mechanismOffOverrides(const std::string &rigText, const std::string &overrides, std::string &out);
+// Whether an instance renders with the iris mechanism kept off without a rig override yet: Mechanism state 0 on an instance that is not new.
+bool mechanismUnsetOnSaved(OfxImageEffectHandle effect);
+// Sets Mechanism state once on an instance saved before 0.1.2: a rig override keeps the mechanism off when its rig file has it on (2), else it follows the rig file (1).
+void keepMechanism(OfxImageEffectHandle effect, Instance &inst);
+// Lets Mechanism follow the rig file from now on: removes the override keepMechanism wrote and sets Mechanism state to 1.
+void followMechanism(OfxImageEffectHandle effect, Instance &inst);
 // Sets the manual source and Focus point from their default fractions to canonical pixels of the frame until the hidden Fractions placed marker is set.
 void placeFractionDefaults(OfxImageEffectHandle effect, Instance &inst);
 OfxStatus instanceChanged(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs);

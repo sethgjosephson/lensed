@@ -543,6 +543,24 @@ fn object_at<'a>(value: &'a mut serde_json::Value, parts: &[&str]) -> Option<&'a
     node.as_object_mut()
 }
 
+// An f-number as a warning shows it: two decimals below 10 and one above, without trailing zeros (formatFNumber in host/web/panes/quickbar.js).
+fn f_number_text(v: f64) -> String {
+    let text = format!("{:.*}", if v < 10.0 { 2 } else { 1 }, v);
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// "iris.fNumber: f/<asked> is below the lens's wide open f/<open>; rendered at f/<open>" for a normalized rig whose iris.fNumber asks for a wider opening than the lens has, or None.
+/// The wide open f-number is the one the iris rule measures the opening against (lensed_core::iris::open_f_number at the auto focus wavelength), so the opening is the whole stop.
+pub fn f_number_warning(rig: &Rig) -> Option<String> {
+    let para = lensed_core::sensor::paraxial_trace(&rig.lens, lensed_core::rig::AUTO_FOCUS_LAMBDA_NM).ok()?;
+    let open = lensed_core::iris::open_f_number(&rig.lens, &para);
+    let asked = rig.iris.f_number;
+    if !(open.is_finite() && open > 0.0 && asked < open) || f_number_text(asked) == f_number_text(open) {
+        return None;
+    }
+    Some(format!("iris.fNumber: f/{} is below the lens's wide open f/{}; rendered at f/{}", f_number_text(asked), f_number_text(open), f_number_text(open)))
+}
+
 // The rig document a scene renders with: the rig under the rig overrides, the host's patch, and the view rows, in that order.
 fn merge_rig(
     rig: &serde_json::Value,
@@ -985,8 +1003,9 @@ impl Session {
         let rig = Rig::from_normalized_value(&normalized).map_err(|e| e.to_string())?;
         self.patch = patch;
         self.animated = animated;
-        // The warnings of the document as it renders: the fields this build does not know and a focus clamped to the closest focus (lensed_core validate_rig).
+        // The warnings of the document as it renders: the fields this build does not know, a focus clamped to the closest focus (lensed_core validate_rig), and an f-number below the lens's wide open one (f_number_warning).
         self.rig_warnings = lensed_core::validate_rig(&normalized).warnings;
+        self.rig_warnings.extend(f_number_warning(&rig));
         self.install_rig(Some(value), rig, true);
         Ok(())
     }
@@ -1007,6 +1026,7 @@ impl Session {
     // A plate the session holds is left as it is when the working space changes: the caller sets the plate of the new space.
     pub fn set_rig(&mut self, rig: Rig) {
         self.rig_warnings = rig.validate().warnings;
+        self.rig_warnings.extend(f_number_warning(&rig));
         self.install_rig(None, rig, false);
     }
 
@@ -1019,7 +1039,7 @@ impl Session {
         lensed_pack::stages::depth_of_field::focus_for_depth(&merged, depth_mm).map_err(|e| e.to_string())
     }
 
-    // The rig warnings of the rig the session renders, one line each: the fields this build does not know and a focus clamped to the closest focus (docs/schema/motion.md).
+    // The rig warnings of the rig the session renders, one line each: the fields this build does not know, a focus clamped to the closest focus (docs/schema/motion.md), and an f-number below the lens's wide open one.
     pub fn rig_warnings(&self) -> &[String] {
         &self.rig_warnings
     }
@@ -1184,18 +1204,12 @@ impl Session {
         &self.emitters
     }
 
-    // Appends a manual source to the scene's emitters: a disk of `radius_px` pixels around continuous pixel (col, row) of the host's frame (the sensor size), of linear `radiance` (lensed_core::sources::plate_pixel_emitter), named manual:<index> for its flicker.
-    // Its direction is the one whose direct path image lands on the pixel (lensed_pack::optics::image_direction, imageDirection in core/starburst.js), as the app places its manual source.
+    // Appends a manual source to the scene's emitters: a disk of `radius_px` pixels around continuous pixel (col, row) of the host's frame (the sensor size), of linear `radiance`, named manual:<index> for its flicker (lensed_pack::optics::host_manual_emitter, which the app's host window uses too).
+    // Its direction is the one whose direct path image lands on the pixel (lensed_pack::optics::image_direction, imageDirection in core/starburst.js).
     // The emitters already set, the tracked ones of a plate among them, are kept as they are; the source draws its flares and not a disk of its own.
     pub fn add_manual_source(&mut self, col: f64, row: f64, radius_px: f64, radiance: [f64; 3], index: usize) -> Result<()> {
         let rig = self.scene_rig()?;
-        let mut e = lensed_core::sources::plate_pixel_emitter(&rig, rig.sensor.cols as usize, rig.sensor.rows as usize, col, row, radius_px, radiance)
-            .map_err(|e| e.to_string())?;
-        let [x, y] = lensed_core::sensor::pixel_to_sensor(&rig, col, row);
-        e.dir = lensed_pack::optics::image_direction(&rig, x, y).map_err(|e| e.to_string())?;
-        e.manual_index = Some(index);
-        // The manual source adds its flares and not a disk of its own, as the disk drawn on black and extracted did before: it counts as a source on the frame (lensed_pack's from_plate).
-        e.pixel_count = Some(((std::f64::consts::PI * radius_px * radius_px).round() as usize).max(1));
+        let e = lensed_pack::optics::host_manual_emitter(&rig, col, row, radius_px, radiance, index).map_err(|e| e.to_string())?;
         self.emitters.push(e);
         self.touch();
         Ok(())
@@ -1306,13 +1320,11 @@ impl Session {
     }
 
     // The rig with the host's sensor size applied.
-    // The host's frame sets the sensor height as a plate loaded in the app does (frame_sensor_height in lensed-core): square pixels, or the lens's nominal squeeze for a desqueezed plate.
+    // The host's frame sets the sensor size as a plate loaded in the app does (frame_sensor_size in lensed-core): square pixels, or the lens's nominal squeeze for a desqueezed plate, and with sensor.turn a portrait frame turns the sensor of a spherical lens.
     pub fn scene_rig(&self) -> Result<Rig> {
         let mut rig = self.rig.clone().ok_or("no rig set: call lensed_scene_set_rig_json first")?;
         if let Some([cols, rows]) = self.sensor_size {
-            rig.sensor.cols = cols;
-            rig.sensor.rows = rows;
-            rig.sensor.height = lensed_core::sensor::frame_sensor_height(&rig, cols as f64, rows as f64, true);
+            lensed_core::sensor::set_host_frame(&mut rig, cols, rows);
         }
         Ok(rig)
     }

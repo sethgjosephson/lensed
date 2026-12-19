@@ -76,3 +76,37 @@ fn the_lens_squeeze_is_the_stated_squeeze_else_the_traced_one() {
     let text = CString::new(dgauss.to_string()).unwrap();
     assert_eq!(unsafe { lensed_lens_squeeze(text.as_ptr(), std::ptr::null_mut()) }, LENSED_INVALID_ARGUMENT);
 }
+
+// The double Gauss, a spherical lens whose file states a 36 by 24 mm sensor on a 1920 by 1280 frame.
+fn dgauss() -> serde_json::Value {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    serde_json::from_str(&std::fs::read_to_string(root.join("lenses/dgauss.50mm.json")).unwrap()).unwrap()
+}
+
+unsafe fn size(doc: &serde_json::Value, cols: u32, rows: u32) -> (LensedStatus, [f64; 2]) {
+    let text = CString::new(doc.to_string()).unwrap();
+    let (mut w, mut h) = (0.0f64, 0.0f64);
+    let status = unsafe { lensed_frame_sensor_size(text.as_ptr(), cols, rows, &mut w, &mut h) };
+    (status, [w, h])
+}
+
+#[test]
+fn a_portrait_frame_turns_the_lens_sensor_and_a_typed_width_stays_across() {
+    let doc = dgauss();
+    // A landscape frame keeps the width, and the height follows the frame as before.
+    let (status, s) = unsafe { size(&doc, 1920, 1080) };
+    assert_eq!(status, LENSED_OK);
+    assert_eq!(s, [36.0, 36.0 * 1080.0 / 1920.0]);
+    assert_eq!(unsafe { height(&doc, 1920, 1080) }.1, s[1]);
+    // A portrait frame of the sensor's own aspect is the sensor turned on its side.
+    assert_eq!(unsafe { size(&doc, 4000, 6000) }.1, [24.0, 36.0]);
+    assert_eq!(unsafe { size(&doc, 1080, 1920) }.1, [36.0 * 1080.0 / 1920.0, 36.0]);
+    // A width set over the lens's (sensor.turn false) is the horizontal side as set.
+    let mut typed = doc.clone();
+    typed["sensor"]["width"] = serde_json::json!(36.0);
+    typed["sensor"]["turn"] = serde_json::json!(false);
+    assert_eq!(unsafe { size(&typed, 4000, 6000) }.1, [36.0, 54.0]);
+    // Either output may be null, not both.
+    let text = CString::new(doc.to_string()).unwrap();
+    assert_eq!(unsafe { lensed_frame_sensor_size(text.as_ptr(), 10, 20, std::ptr::null_mut(), std::ptr::null_mut()) }, LENSED_INVALID_ARGUMENT);
+}

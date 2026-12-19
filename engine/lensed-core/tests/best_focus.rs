@@ -20,6 +20,8 @@ fn rig_at(path: &str, focus_mm: f64, f_number: f64, plane: &str) -> Rig {
     doc["sensor"]["focusDistanceMm"] = json!(focus_mm);
     doc["sensor"]["focusPlane"] = json!(plane);
     doc["iris"]["fNumber"] = json!(f_number);
+    // The bundle passes the iris iris.fNumber sets, so the lens file's iris mechanism is off.
+    doc["iris"]["mechanism"] = json!({ "enabled": false });
     Rig::from_value(&doc).unwrap()
 }
 

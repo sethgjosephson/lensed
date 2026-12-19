@@ -18,6 +18,7 @@ Describes the iris at the stop.
 
 - `irisScale = min(1, (efl / (2 * fNumber)) / entrancePupilRadius)` with `efl` and `entrancePupilRadius` from `paraxialTrace` at 550 nm (`irisScale` in `core/iris.js`).
 - A lens with `lens.focus` takes `efl / (2 * entrancePupilRadius)` from its prescription without focus travel (`lens.focus.openFNumber`, `docs/schema/motion.md`), so the stop keeps its opening while the lens focuses.
+- An `fNumber` below the wide open f-number `efl / (2 * entrancePupilRadius)` gives `irisScale` 1: the render is at the wide open f-number. The plugins' rig warnings (`f_number_warning` in `engine/lensed-session`), the app's quick panel, and the Nuke node's line under Zoom name the f-number rendered.
 - With `faceReflectance` above 0, the front face of the blades is a flat specular mirror at the stop plane, between the iris edge (`irisEdgeRadius` of `core/iris.js` at the rig's iris scale) and the barrel radius.
 - Light that lands on the face reflects back toward the front group. A reflection at a surface in front of the stop returns it through the opening to the sensor.
 - These are the iris face ghosts `"f-i"`, one for each refractive surface i in front of the stop, enumerated after every other ghost and only when `faceReflectance` is above 0.
@@ -25,6 +26,7 @@ Describes the iris at the stop.
 
 `mechanism` (`mechanism_shape` in `engine/lensed-core/src/iris.rs`):
 
+- Every lens file of the library (`lenses/`) sets `mechanism.enabled` true. A rig without the field takes the default, false. The plugins keep it off with a rig override for a project saved before 0.1.2 (`docs/PLUGINS.md`, `docs/NUKE.md`).
 - Each blade turns on a pin at `pivotRadius` from the axis and carries a working edge, a circular arc of radius `edgeRadius` whose center lies `armLength` from the pin. The pins lie at `mechanism.rotation + 2 pi k / blades`.
 - The opening is the intersection of the blades' edge circles with the stop's circle. With the edge centers at distance d, its corners lie at `-d cos(pi / N) + sqrt(edgeRadius^2 - d^2 sin^2(pi / N))` from the axis.
 - The actuator sets d so the opening has the area of the circle of radius `min(1, (efl / (2 * fNumber)) / entrancePupilRadius)`, as the f-number is the focal length over the diameter of the circle of the aperture's area. The arm angle a that gives d turns the edge centers by `atan2(armLength sin a, pivotRadius - armLength cos a)`, so the opening turns as it closes.

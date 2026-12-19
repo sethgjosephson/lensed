@@ -17,6 +17,8 @@ fn plan(hood: bool, degrees: f64, blades: u32, roundness: f64) -> WavePlan {
     raw["iris"]["fNumber"] = serde_json::json!(2.8);
     raw["iris"]["blades"] = serde_json::json!(blades);
     raw["iris"]["roundness"] = serde_json::json!(roundness);
+    // The blades and roundness set here draw the iris, so the lens file's iris mechanism is off.
+    raw["iris"]["mechanism"] = serde_json::json!({ "enabled": false });
     if hood {
         let rim = raw["lens"]["surfaces"][0]["semiDiameter"].as_f64().unwrap();
         raw["lens"]["hood"] = serde_json::json!({ "enabled": true, "lengthMm": 60.0, "openingRadiusMm": rim + 60.0 * 10f64.to_radians().tan() });

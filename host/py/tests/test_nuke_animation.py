@@ -194,3 +194,33 @@ def test_inner_node_of_an_earlier_version_gets_the_focus_expression(panel):
 def test_setup_view_reads_the_focus_at_each_frame(panel):
     # The focal plane setup's blur radius takes the depth in focus from Focus distance (mm) at the frame plus the hidden offset.
     assert "parent.rig_sensor_focusDistanceMm + parent.focus_depth_mm" in panel.focus._R[0]
+
+
+def test_an_f_number_below_wide_open_is_named_and_the_focus_view_opens_to_wide_open(panel):
+    group = panel.group()
+    open_n = panel.focus.focus_constants(group)[1]
+    # At the lens's own f-number the plate line names nothing.
+    panel.change(group, "rig_iris_fNumber", open_n)
+    assert panel.focus.f_number_note(group) == ""
+    assert "below the lens's wide open" not in group["plate_info"].value()
+    # Below wide open the plate line names the f-number the render opens to.
+    panel.change(group, "rig_iris_fNumber", 1.0)
+    note = panel.focus.f_number_note(group)
+    assert "f/1 is below the lens's wide open f/%s; rendered at f/%s." % (panel.focus.format_f_number(open_n), panel.focus.format_f_number(open_n)) in note
+    assert note in group["plate_info"].value()
+    # The focal plane view's blur radius takes the larger of f-number and the wide open f-number, as the render does.
+    assert "max(parent.rig_iris_fNumber, parent.focus_open_n)" in panel.focus._R[0]
+
+
+def test_a_sensor_width_set_on_the_node_keeps_the_sensor_from_turning(panel):
+    group = panel.group()
+    # The lens's own width turns with a portrait frame: the overrides hold no sensor.turn.
+    assert not panel.rig.is_overridden(group, "sensor.turn")
+    # A width typed on the node is the horizontal side, so it comes with sensor.turn false (rigfields merge_overrides does the same).
+    panel.rig.set_value(group, "sensor.width", 30.0)
+    sensor = panel.rig.overrides(group)["sensor"]
+    assert sensor["width"] == 30.0 and sensor["turn"] is False
+    # Cleared, the lens's own sensor turns again.
+    panel.rig.clear_value(group, "sensor.width")
+    sensor = panel.rig.overrides(group).get("sensor", {})
+    assert "width" not in sensor and "turn" not in sensor

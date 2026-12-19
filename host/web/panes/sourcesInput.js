@@ -601,7 +601,7 @@ export function installInput(pane, app) {
         showVideo(info);
         pane.startSequence({
           kind: 'exr', name: baseName(found.pattern), pattern: found.pattern, frames: found.frames, width: info.width, height: info.height,
-          fps: fpsFromMetadata(info.metadata), video: !!info.video,
+          fps: fpsFromMetadata(info.metadata), video: !!info.video, pixelAspect: plateAspect(info),
         }, frameNo);
         openedSource = path;
         prefs.set('sources.exrPath', path);
@@ -611,7 +611,7 @@ export function installInput(pane, app) {
       openedSource = path;
       prefs.set('sources.exrPath', path);
       exr.path = info.path || path;
-      setPlate({ name: baseName(exr.path), kind: 'exr', path: exr.path, width: info.width, height: info.height, display: null, colorspace: colorspaceOf(info), inputSpace: exr.inputSpace, video: !!info.video });
+      setPlate({ name: baseName(exr.path), kind: 'exr', path: exr.path, width: info.width, height: info.height, display: null, colorspace: colorspaceOf(info), inputSpace: exr.inputSpace, video: !!info.video, pixelAspect: plateAspect(info) });
       exr.info = info;
       chanRow.classList.remove('hidden');
       showVideo(info);
@@ -764,11 +764,20 @@ export function installInput(pane, app) {
     }
   }
 
+  // The pixel aspect of an opened file, which the viewport's desqueeze follows: the host's input format in a host window (app.link.pixelAspect), else the file's header; null when neither gives one.
+  function plateAspect(info) {
+    if (app.link?.pixelAspect > 0) return app.link.pixelAspect;
+    const meta = info?.metadata || {};
+    const par = Number(info?.camera?.pixelAspect ?? meta.PixelAspectRatio ?? meta.pixelAspectRatio ?? meta.pixelAspect);
+    return par > 0 ? par : null;
+  }
+
   // An EXR whose pixel aspect is above 1 stores its pixels squeezed, so it sets sources.plateSqueeze to "squeezed" before the plate sets the frame.
   // A pixel aspect of 1 says nothing, since raw anamorphic frames are often written with square pixels, so the setting is left as it is.
+  // In a host window the node's Plate choice, which the link's rig carries, is left as it is.
   function notePixelAspect(info) {
-    const meta = info.metadata || {};
-    const par = Number(info.camera?.pixelAspect ?? meta.PixelAspectRatio ?? meta.pixelAspectRatio ?? meta.pixelAspect);
+    if (app.link) return;
+    const par = plateAspect(info);
     if (!(par > 1.01) || app.doc.sources.plateSqueeze === 'squeezed') return;
     app.edit((d) => { d.sources.plateSqueeze = 'squeezed'; }, 'sources.plateSqueeze (EXR pixel aspect)');
     app.status(`${baseName(info.path || '')}: pixel aspect ${fmt(par, 3)}, plate set to squeezed`);

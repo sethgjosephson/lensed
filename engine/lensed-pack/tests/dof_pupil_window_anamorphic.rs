@@ -45,6 +45,8 @@ fn rig(lens: Lens, focus_mm: f64) -> (Rig, DepthOfField) {
     if lens.4 > 0.0 {
         raw["iris"]["fNumber"] = serde_json::json!(lens.4);
     }
+    // The window is checked against the polygon iris of the file's f-number, without the lens file's iris mechanism.
+    raw["iris"]["mechanism"] = serde_json::json!({ "enabled": false });
     raw["render"]["wavelengths"] = serde_json::json!(3);
     raw["depthOfField"] = serde_json::json!({ "enabled": true, "quality": "low" });
     let r = Rig::from_value(&raw).unwrap();

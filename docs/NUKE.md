@@ -42,6 +42,7 @@ Wraps the Lensed OpenFX plugin (`docs/PLUGINS.md`) in a Nuke Group with the app'
 - The inner node's `lensRef` holds the same reference; the plugin reads the file it resolves to when `rigFile` is not on the machine that renders.
 - The inner node's Lens choice is not saved with the script (`DO_NOT_WRITE`); the Group sets the lens through `rigFile` and `lensRef`.
 - A Group whose lens the library does not list keeps its `rig` knob, its rig overrides, and its saved name; its Lens dropdown shows that name under Not in library.
+- The Lens dropdown's entries follow this Nuke's library when the script loads and on Refresh; setting them chooses no lens.
 - A new node takes its Colorspace from the working space: ACES2065-1 or linear Rec. 709 when the working space's name says so, else ACEScg.
 - A new node takes its flicker Frame rate from the script's frame rate.
 - A Group that lacks a knob of the current panel has its panel rebuilt when the script loads. Values of knobs that keep their name carry over (`plugins/nuke/tests/tabs_check.py`); the Lens dropdown follows the `rig` knob.
@@ -94,6 +95,7 @@ Lens:
 - The design format width comes from `meta.tags.format` (`FORMAT_SIZES_MM` in `lensed_nuke_focus.py`: full frame 36 mm, Super 35 24.89 mm, and the others), else the lens file's sensor width.
 - When the lens's breathing (the focus focal length over the efl of `lensed_frame_focal`) is over 1 percent, the line also gives that focal length over the breathing at the current focus.
 - The line warns in amber when the frame's corner, at the focus, lies more than 0.5 degree further off axis than the lens's image circle covers focused at infinity (the format diagonals of `FORMAT_IMAGE_HEIGHT_TABLE` in `core/tags.js`).
+- The line warns in amber when f-number at the current frame is below the wide open f-number of the lens file's tags (`meta.tags.aperture.fNumber`), and names the f-number rendered (`docs/schema/iris.md`).
 - The plate camera comes from the Source's `exr/worldToCamera` and `exr/worldToNDC` metadata (OpenEXR standard attributes, written by Karma and other renderers): the projection is the inverse of worldToCamera times worldToNDC, and its first two diagonal entries are 1 over the tangents of half the fields of view.
 - The frame's field of view at focus is 2 atan(`sensor.width` / 2 f), with f the focus focal length of `lensed_frame_focal` (`docs/PLUGINS.md`): the lateral magnification at the focus distance times that distance from the plate camera center, the lens's breathing included.
 - Fit to plate on sets two rig overrides: `sensor.width` to 2 f tan(half the plate's horizontal field of view), and `depthOfField.plateFocalMm` to `sensor.width` (1 + 2 `depthOfField.plateOverscan`) / (2 tan(half the plate's horizontal field of view)).
@@ -380,6 +382,9 @@ Iris:
 | Face reflectance | `rig_iris_faceReflectance` | `iris.faceReflectance` | float | 0 | 0 to 1 | Sets the reflectance of the closed blade area, which draws the iris face ghosts. |
 | Barrel radius (mm) | `rig_iris_barrelRadius`, `rig_iris_barrelRadius_auto` | `iris.barrelRadius` | float or auto | auto | 0.1 to 50, log | Sets the inner radius of the barrel at the stop, the outer edge of the iris face. |
 
+- Mechanism is on for every lens of the library, which sets it in its lens file; a rig file without `iris.mechanism.enabled` has it off.
+- A node saved before 0.1.2 keeps Mechanism off: loaded with its rig file's mechanism on and no override of it, the node adds `iris.mechanism.enabled` false to the rig overrides and sets the inner node's hidden Mechanism state (`mechanismState`) to 2.
+- Another lens chosen in Lens, a rig file from the app, and Reset to lens remove that override, and Mechanism follows the rig file as on a new node (Mechanism state 1). Mechanism set by hand sets 1 too.
 - With Mechanism on, Rotation (deg) and Roundness are disabled: normalization sets them from the blades (`docs/schema/iris.md`).
 
 Ghosts:
@@ -464,7 +469,7 @@ Setup:
 | Focus tolerance (px) | `focus_tolerance` | float | 1 | 0 to 10 | Sets the largest blur radius in pixels the focal plane setup shows as in focus. |
 
 - Focal plane setup colors each pixel of the nearest layer's image by its thin lens blur radius r: red below minus the tolerance (in front of the focus), green within the tolerance, blue above it (behind the focus).
-- r = f^2 / (2 N (S - f)) (1 - S / z) in output pixels, with f the focal length of the lens file's tags, N the f-number, S the depth the lens is focused on from the plate camera center, and z the depth.
+- r = f^2 / (2 N (S - f)) (1 - S / z) in output pixels, with f the focal length of the lens file's tags, N the larger of the f-number and the wide open f-number of the lens file's tags, S the depth the lens is focused on from the plate camera center, and z the depth.
 - Layer setup colors each pixel by its depth band, six hues in turn: bands of Band (px), the band that renders, in the blur radius of the lens at its wide open f-number focused at infinity, as the depth of field stage bins them (`docs/schema/depthoffield.md`, Convolution).
 - Both views shade their colors by the luminance of that image.
 - Nuke draws both views from the thin lens formula; the render traces the prescription.
@@ -650,7 +655,8 @@ Sensor:
 | Sensor width (mm) | `rig_sensor_width` | `sensor.width` | float | 36 | 1 to 80 | Sets the width of the sensor. |
 | Sensor z (mm) | `rig_sensor_z`, `rig_sensor_z_auto` | `sensor.z` | float or auto | auto | 0 to 500 | Sets the z of the sensor plane. |
 
-- The sensor height follows the frame: the plugin sets `sensor.height` from `sensor.width` and the input's size at each render (`frame_sensor_height` of `engine/lensed-core/src/sensor.rs`, `docs/PLUGINS.md`, Sensor size), as the app does for a plate.
+- The sensor height follows the frame: the plugin sets `sensor.height` from `sensor.width` and the input's size at each render (`frame_sensor_size` of `engine/lensed-core/src/sensor.rs`, `docs/PLUGINS.md`, Sensor size), as the app does for a plate.
+- On a portrait input the lens's own sensor turns (`sensor.turn`, `docs/schema/sensor.md`, Frame): Sensor width (mm) shows the lens's width, and the render, the setup views, and the active area sizes take the turned sensor. A Sensor width (mm) set by hand or by Fit to plate also sets `sensor.turn` false and is the horizontal side.
 - With Sources on 3D or Plate + 3D and a camera on the stage, the plugin sets `sensor.width` from the camera at each render, over Sensor width (mm).
 
 Active area:
@@ -926,8 +932,9 @@ The link file carries:
 - `frame`, the Group's current frame, which the app moves to when it opens the scene.
 - `inputs.plate.colorspace`, the plate's colorspace, which the app passes to every read of the EXR. The EXR's header attribute `lensedColorspace` names the same space.
 - `link.sources`, the Sources choice (`plate`, `3d`, `manual`, `plate3d`).
-- `link.sceneLights`, the scene's camera and lights at the frame, with Sources on 3D or Plate + 3D.
-- `link.manualPx`, the manual source in the plate's pixels (`docs/SCENE.md`).
+- `link.sceneLights`, the scene's camera and lights at the frame, with Sources on 3D or Plate + 3D, and on any other choice when the Scene input holds a scene with a camera.
+- `link.manualPx`, the manual source in the plate's pixels, which the app draws as the node renders it (`docs/SCENE.md`).
+- `link.pixelAspect`, the pixel aspect of the input's format, which the app's desqueeze follows.
 - `link.carried`, the carried sources, with Track sources on.
 - `link.view`, the Viewer's display transform, with OCIO color management.
 - `inputs.depth`, the depth layers that have an image and a depth, with Depth unit and Inverse depth (`docs/SCENE.md`).
@@ -938,7 +945,7 @@ In the app:
 - The top bar shows the node's name with Accept and Cancel. Either writes the return file and closes the window.
 - The sources pane shows a From Nuke block for the node's Sources choice in place of its Input section.
 - The quick panel (`host/web/panes/quickbar.js`) is the Quick tab of the left column's panel, beside the Sources tab, and the source map is beside the lens view at the top of the column.
-- The app shows the node's Sources choice and does not change it.
+- The Sources dropdowns of the Quick tab and of the From Nuke block change the window's Sources choice (Plate, 3D, Manual, Plate + 3D). Accept sends it as `link.sources`, and the Group's Sources takes it.
 - Accept sets each row with a rig section, Sensor response and Hood included, from the app's rig (`rowOn`). The Plate row takes the app's Plate row.
 - The app sets the sensor width from `link.sceneLights`, as the plugin does.
 

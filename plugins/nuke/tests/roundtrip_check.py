@@ -564,6 +564,52 @@ def renders_after():
     return "mean %.4g" % m
 
 
+def sources_from_app():
+    """The Sources choice changed in the app's Quick tab comes back to the Group with the manual source where it was."""
+    problems = []
+
+    def leg(start, add, pick, want, want_add):
+        group["sources"].setValue(start)
+        lnuke.knob_changed(group, group["sources"])
+        if group.knob("manual_add") is not None:
+            group["manual_add"].setValue(add)
+        pos, size, bright = list(group["manual_pos"].value()), group["manual_size"].value(), group["manual_brightness"].value()
+        llink.open_in_app(group)
+        port = debug_port(llink._WATCHERS[name]["proc"].pid)
+        a = driver(port, "read")
+        if a["sources"] != llink.LINK_SOURCES[start] or a["quick"]["sources"] != llink.LINK_SOURCES[start]:
+            problems.append("%s: app sources %s, Quick tab %s" % (start, a["sources"], a["quick"]["sources"]))
+        b = driver(port, "sources:" + pick)
+        if b["sources"] != pick or b["quick"]["sources"] != pick:
+            problems.append("%s to %s: app sources %s, Quick tab %s" % (start, pick, b["sources"], b["quick"]["sources"]))
+        # The manual source shows on the Quick tab, named Add manual source on a plate choice, and stays where the node had it.
+        named = "Add manual source" if lnuke.reads_plate(want) else "Manual source"
+        if not b["quick"]["manualShown"] or b["quick"]["manualName"] != named:
+            problems.append("%s: manual row shown %s, named %r" % (pick, b["quick"]["manualShown"], b["quick"]["manualName"]))
+        mp = b["manualPx"]
+        if not (mp and close(mp["x"], pos[0], 0.75) and close(mp["y"], pos[1], 0.75) and close(mp["sizePx"], size, 0.05) and close(mp["brightness"], bright, 1e-6)):
+            problems.append("%s: manual source in the app %s, node at %s size %s brightness %s" % (pick, mp, pos, size, bright))
+        driver(port, "accept")
+        need(wait_answer(name), "the Group did not take the answer")
+        spin(500)
+        if group["sources"].value() != want:
+            problems.append("%s to %s: Group sources %s" % (start, pick, group["sources"].value()))
+        if lnuke.reads_plate(want) and bool(group["manual_add"].value()) != want_add:
+            problems.append("%s: Add manual source %s, want %s" % (pick, group["manual_add"].value(), want_add))
+        after = list(group["manual_pos"].value())
+        if not (close(after[0], pos[0], 0.75) and close(after[1], pos[1], 0.75) and close(group["manual_size"].value(), size, 0.05) and close(group["manual_brightness"].value(), bright, 1e-6)):
+            problems.append("%s: manual source moved from %s to %s" % (pick, pos, after))
+
+    # Manual to Plate keeps the manual source on, as the node's Add manual source.
+    leg("Manual", False, "plate", "Plate", True)
+    # Plate with Add manual source off to Manual switches the manual source on, as the node emits it on Manual.
+    leg("Plate", False, "manual", "Manual", False)
+    need(not problems, "; ".join(problems))
+    group["sources"].setValue("Plate")
+    lnuke.knob_changed(group, group["sources"])
+    return "Manual to Plate with Add manual source on, Plate to Manual, the manual source in place both ways"
+
+
 def cancel_keeps():
     before = snapshot(group)
     llink.open_in_app(group)
@@ -615,6 +661,7 @@ if "port" in state:
     check("node to app: every rig field, Contamination field, and other setting of the link shows in the app's rig", fields_node_to_app)
     check("app to node: every setting changed in the app and accepted shows on the Group", app_to_node)
     check("the Group renders with the answer", renders_after)
+    check("app to node: the Sources choice changed in the Quick tab comes back with the manual source in place", sources_from_app)
 check("Cancel leaves the Group as it was", cancel_keeps)
 check("closing the window without an answer leaves the Group as it was", closed_keeps)
 check("a second Open while the window is open is refused", second_open_refused)

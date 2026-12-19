@@ -154,6 +154,10 @@ def test_a_fresh_node_takes_the_first_look(panel):
     for path in lnuke.ROW_SWITCHES["sensorResponse"]:
         assert _get(panel.overrides(g), path) is True
     assert set(panel.overrides(g)) == {"sensor"}
+    # The library lens sets the iris mechanism on, so a new node renders with it, holds no override for it, and disables Rotation and Roundness.
+    assert g["rig_iris_mechanism_enabled"].value() is True
+    assert _get(panel.overrides(g), "iris.mechanism.enabled") is None
+    assert not g["rig_iris_rotation"].enabled() and not g["rig_iris_roundness"].enabled()
     # The Sensor tab's switches show the row's state, the contamination components are disabled while their row is off.
     for name in lnuke.ROW_MASTERED_KNOBS["sensorResponse"]:
         assert g[name].enabled() and g[name].value() is True
@@ -178,6 +182,176 @@ def test_a_fresh_node_opens_the_first_look_lens_when_the_library_holds_it(panel)
     # Its rows are its own sections, with Sensor response switched on through its switch.
     assert rows_of(panel, g) == dict(ROWS_FROM_DGAUSS, sensorResponse=True)
     assert set(panel.overrides(g)) == {"sensor"}
+    assert g["rig_iris_mechanism_enabled"].value() is True
+
+
+# ---- The iris mechanism of a node saved before 0.1.2 ----
+
+MECHANISM = "iris.mechanism.enabled"
+
+
+def saved_before_mechanism(panel, overrides=None, rig_file=None):
+    """A node as a script saved before 0.1.2 loads it: its inner node holds no Mechanism state (0), its rig overrides as saved, then onCreate."""
+    g = panel.group()
+    inner = panel.lnuke._inner(g)
+    if rig_file is not None:
+        g["rig_file"].setValue(rig_file)
+        inner["rigFile"].setValue(rig_file)
+    if overrides is not None:
+        panel.rig.write_overrides(g, overrides)
+    inner[panel.lnuke.MECHANISM_STATE].setValue(0)
+    panel.lnuke.on_create(g)
+    return g
+
+
+def mechanism_state(panel, g):
+    return int(panel.lnuke._inner(g)[panel.lnuke.MECHANISM_STATE].value())
+
+
+def test_a_new_node_lets_the_mechanism_follow_the_lens(panel):
+    g = panel.group()
+    assert mechanism_state(panel, g) == panel.lnuke.MECHANISM_FOLLOWS
+    assert g["rig_iris_mechanism_enabled"].value() is True
+    # A new node saved and loaded again keeps it.
+    panel.lnuke.on_create(g)
+    assert mechanism_state(panel, g) == panel.lnuke.MECHANISM_FOLLOWS and _get(panel.overrides(g), MECHANISM) is None
+
+
+def test_a_node_saved_before_the_mechanism_keeps_it_off(panel):
+    lnuke = panel.lnuke
+    saved = {"sensor": {"highlights": {"enabled": True}}, "iris": {"fNumber": 2.8, "rotation": 0.2}}
+    g = saved_before_mechanism(panel, copy.deepcopy(saved))
+    assert mechanism_state(panel, g) == lnuke.MECHANISM_KEPT_OFF
+    # A rig override keeps the mechanism off over the lens file, and every override the script saved stays.
+    want = copy.deepcopy(saved)
+    want["iris"]["mechanism"] = {"enabled": False}
+    assert panel.overrides(g) == want
+    assert g["rig_iris_mechanism_enabled"].value() is False
+    # Rotation and Roundness render as saved, so they are enabled.
+    assert g["rig_iris_rotation"].enabled() and g["rig_iris_roundness"].enabled()
+    assert panel.rig.value(g, "iris.rotation") == 0.2
+    # Saved and loaded again in this version, it stays off.
+    lnuke.on_create(g)
+    assert mechanism_state(panel, g) == lnuke.MECHANISM_KEPT_OFF and panel.overrides(g) == want
+
+
+def test_a_lens_chosen_on_a_saved_node_lets_the_mechanism_follow_it(panel):
+    lnuke = panel.lnuke
+    g = saved_before_mechanism(panel)
+    assert g["rig_iris_mechanism_enabled"].value() is False
+    panel.change(g, "lens_choice", lnuke._entry_for_rel(OTHER_LENS)["label"])
+    assert g["rig"].value() == OTHER_LENS
+    assert mechanism_state(panel, g) == lnuke.MECHANISM_FOLLOWS
+    assert _get(panel.overrides(g), MECHANISM) is None and g["rig_iris_mechanism_enabled"].value() is True
+    lnuke.on_create(g)
+    assert g["rig_iris_mechanism_enabled"].value() is True
+
+
+def test_reset_to_lens_on_a_saved_node_lets_the_mechanism_follow_the_lens(panel):
+    lnuke = panel.lnuke
+    g = saved_before_mechanism(panel, {"iris": {"fNumber": 2.8}})
+    lnuke.reset_to_lens(g)
+    assert mechanism_state(panel, g) == lnuke.MECHANISM_FOLLOWS
+    assert panel.overrides(g) == {} and g["rig_iris_mechanism_enabled"].value() is True
+    lnuke.on_create(g)
+    assert g["rig_iris_mechanism_enabled"].value() is True
+
+
+def test_mechanism_switched_on_by_hand_on_a_saved_node_stays_on(panel):
+    lnuke = panel.lnuke
+    g = saved_before_mechanism(panel)
+    panel.change(g, "rig_iris_mechanism_enabled", True)
+    assert mechanism_state(panel, g) == lnuke.MECHANISM_FOLLOWS
+    assert panel.rig.value(g, MECHANISM) is True and g["rig_iris_mechanism_enabled"].value() is True
+    lnuke.on_create(g)
+    assert panel.rig.value(g, MECHANISM) is True
+    # Switched off again by hand, it is an override of the user's that a lens chosen keeps.
+    panel.change(g, "rig_iris_mechanism_enabled", False)
+    panel.change(g, "lens_choice", lnuke._entry_for_rel(OTHER_LENS)["label"])
+    assert _get(panel.overrides(g), MECHANISM) is False
+
+
+def test_a_saved_node_whose_rig_file_has_no_mechanism_follows_it(panel):
+    lnuke = panel.lnuke
+    rig = json.loads((REPO_ROOT / "lenses" / LENS).read_text(encoding="utf-8"))
+    rig["iris"].pop("mechanism")
+    path = panel.tmp / "app_rig.json"
+    path.write_text(json.dumps(rig), encoding="utf-8")
+    g = saved_before_mechanism(panel, rig_file=path.as_posix())
+    assert mechanism_state(panel, g) == lnuke.MECHANISM_FOLLOWS
+    assert _get(panel.overrides(g), MECHANISM) is None and g["rig_iris_mechanism_enabled"].value() is False
+
+
+def test_a_saved_node_that_switched_the_mechanism_on_keeps_it(panel):
+    g = saved_before_mechanism(panel, {"iris": {"mechanism": {"enabled": True}}})
+    assert mechanism_state(panel, g) == panel.lnuke.MECHANISM_FOLLOWS
+    assert panel.overrides(g) == {"iris": {"mechanism": {"enabled": True}}} and g["rig_iris_mechanism_enabled"].value() is True
+
+
+EARLIER_LENS = "biogon-1951.21mm.json"
+
+
+def _grow_library(panel):
+    """A library of this version that lists a lens before the saved one, so the Lens dropdown's saved index names another lens."""
+    shutil.copy(REPO_ROOT / "lenses" / EARLIER_LENS, panel.tmp / "lenses" / EARLIER_LENS)
+    panel.lnuke.library(refresh=True)
+    labels = [e["rel"] for e in panel.lnuke.library()]
+    assert labels.index(EARLIER_LENS) < labels.index(LENS)
+
+
+def test_a_saved_node_keeps_the_mechanism_off_when_the_lens_list_changed(panel):
+    lnuke = panel.lnuke
+    saved = {"iris": {"fNumber": 2.8}}
+    g = panel.group()
+    panel.rig.write_overrides(g, copy.deepcopy(saved))
+    lnuke._inner(g)[lnuke.MECHANISM_STATE].setValue(0)
+    _grow_library(panel)
+    lnuke.on_create(g)
+    assert g["rig"].value() == LENS and g["lens_choice"].value() == lnuke._entry_for_rel(LENS)["label"]
+    assert mechanism_state(panel, g) == lnuke.MECHANISM_KEPT_OFF
+    want = copy.deepcopy(saved)
+    want["iris"]["mechanism"] = {"enabled": False}
+    assert panel.overrides(g) == want and g["rig_iris_mechanism_enabled"].value() is False
+
+
+def test_a_lens_list_refresh_keeps_a_rig_file_from_the_app(panel):
+    lnuke = panel.lnuke
+    path = panel.tmp / "app_rig.json"
+    shutil.copy(REPO_ROOT / "lenses" / OTHER_LENS, path)
+    g = panel.group()
+    lnuke.set_rig_file(g, path.as_posix())
+    assert g["lens_choice"].value() == lnuke.EDITED_LABEL
+    _grow_library(panel)
+    lnuke.on_create(g)
+    assert g["rig_file"].value() == path.as_posix() and g["lens_choice"].value() == lnuke.EDITED_LABEL
+
+
+def test_a_lens_list_refresh_keeps_the_lens_overrides(panel):
+    lnuke = panel.lnuke
+    g = panel.group()
+    panel.rig.write_overrides(g, {"lens": {"edgeFinish": "inked"}, "iris": {"fNumber": 4.0}})
+    _grow_library(panel)
+    lnuke.on_create(g)
+    assert g["rig"].value() == LENS
+    assert _get(panel.overrides(g), "lens.edgeFinish") == "inked" and _get(panel.overrides(g), "iris.fNumber") == 4.0
+
+
+def test_refresh_keeps_the_mechanism_of_a_saved_node(panel, monkeypatch):
+    lnuke = panel.lnuke
+    g = saved_before_mechanism(panel)
+    assert mechanism_state(panel, g) == lnuke.MECHANISM_KEPT_OFF
+    shutil.copy(REPO_ROOT / "lenses" / EARLIER_LENS, panel.tmp / "lenses" / EARLIER_LENS)
+    # The stand in keeps a Group outside the script's node list, so the list Refresh walks is given here.
+    monkeypatch.setattr(nuke_stub, "allNodes", lambda kind=None, group=None, recurseGroups=False: [g])
+    lnuke.refresh_library()
+    assert g["rig"].value() == LENS and g["lens_choice"].value() == lnuke._entry_for_rel(LENS)["label"]
+    assert mechanism_state(panel, g) == lnuke.MECHANISM_KEPT_OFF and _get(panel.overrides(g), MECHANISM) is False
+
+
+def test_a_saved_node_whose_rig_file_is_missing_decides_later(panel):
+    g = saved_before_mechanism(panel, rig_file=(panel.tmp / "missing.json").as_posix())
+    assert mechanism_state(panel, g) == panel.lnuke.MECHANISM_UNSET
+    assert _get(panel.overrides(g), MECHANISM) is None
 
 
 def test_a_fresh_node_without_an_input_places_the_manual_source_on_the_script_format(panel):
@@ -404,6 +578,24 @@ def test_a_gain_changed_in_the_app_is_applied(panel):
     doc, _ = app_open(scene)
     panel.link.apply_return(g, {"kind": "scene", "rig": doc, "view": scene["view"], "emitters": scene["emitters"], "link": {"action": "accept", "lensEdited": False}})
     assert g["glare_gain"].value() == 0.5
+
+
+@needs_node
+def test_a_sources_choice_changed_in_the_app_is_applied(panel):
+    g = panel.group()
+    g["sources"].setValue("Plate")
+    scene = panel.link.build_scene(g, None)
+    doc, _ = app_open(scene)
+    accept = {"kind": "scene", "rig": doc, "view": scene["view"], "emitters": scene["emitters"]}
+    # A link without sources, as the app sends from another host, leaves the node's choice.
+    panel.link.apply_return(g, dict(accept, link={"action": "accept", "lensEdited": False}))
+    assert g["sources"].value() == "Plate"
+    for sent, choice in (("manual", "Manual"), ("plate3d", panel.lnuke.HYBRID), ("3d", "3D"), ("plate", "Plate")):
+        panel.link.apply_return(g, dict(accept, link={"action": "accept", "lensEdited": False, "sources": sent}))
+        assert g["sources"].value() == choice, sent
+    # An unknown value leaves it.
+    panel.link.apply_return(g, dict(accept, link={"action": "accept", "lensEdited": False, "sources": "usd"}))
+    assert g["sources"].value() == "Plate"
 
 
 @needs_node

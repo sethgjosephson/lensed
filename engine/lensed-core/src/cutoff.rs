@@ -38,22 +38,24 @@ pub struct FieldContext {
     pub start_z: f64,
     pub sensor_z: f64,
     pub lambda_nm: f64,
-    /// min(1, (efl / (2 entrance pupil radius)) / iris.fNumber) in stop UV units.
+    /// min(1, (efl / (2 entrance pupil radius)) / iris.fNumber) in stop UV units, or the scale an iris mechanism wrote to lens.irisScale.
     pub iris_radius: f64,
     /// Sensor width and height in millimeters.
     pub sensor: [f64; 2],
 }
 
 /// Probe context and iris opening of a normalized rig, with the expressions the renderer uses.
+/// An iris mechanism's scale for the rig's f-number (lens.irisScale, docs/schema/iris.md) takes the place of the f-number's.
 pub fn field_context(rig: &Rig) -> Result<FieldContext, ParaxialError> {
     let para = paraxial_trace(&rig.lens, AUTO_FOCUS_LAMBDA_NM)?;
     let open_f = para.efl.abs() / (2.0 * para.entrance_pupil_radius);
+    let held = rig.lens.extra.get("irisScale").and_then(|v| v.as_f64()).filter(|s| *s > 0.0);
     Ok(FieldContext {
         entrance_z: para.entrance_pupil_z,
         start_z: -2.0 * rig.lens.surfaces[0].semi_diameter,
         sensor_z: rig.sensor.z.mm(),
         lambda_nm: AUTO_FOCUS_LAMBDA_NM,
-        iris_radius: (open_f / rig.iris.f_number).min(1.0),
+        iris_radius: held.unwrap_or(open_f / rig.iris.f_number).min(1.0),
         sensor: [rig.sensor.width, rig.sensor.height],
     })
 }

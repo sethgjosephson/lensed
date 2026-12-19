@@ -36,7 +36,7 @@ import lensed_nuke as lnuke
 
 LINK_SUFFIX = ".lensedlink.json"
 # The version of this build of Lensed (core/version.js LENSED_VERSION), which a rig or scene this plugin writes records in meta.writtenBy.
-LENSED_VERSION = "0.1.1"
+LENSED_VERSION = "0.1.2"
 RETURN_SUFFIX = ".lensedreturn.json"
 POLL_MS = 500
 DEFAULT_URL = "http://127.0.0.1:8190"
@@ -211,6 +211,8 @@ OFF_ONLY_ROWS = lnuke.OFF_ONLY_ROWS
 
 # The link's sources value for each of the Group's Sources choices, and the rig's sources.mode for it.
 LINK_SOURCES = {"Plate": "plate", "3D": "3d", "Manual": "manual", lnuke.HYBRID: "plate3d"}
+# The node's Sources choice of a link.sources value the app sends back.
+SOURCE_CHOICES = {v: k for k, v in LINK_SOURCES.items()}
 SOURCE_MODES = {"Plate": "luminance", "3D": "usd", "Manual": "luminance", lnuke.HYBRID: "luminance"}
 
 
@@ -374,7 +376,7 @@ def open_in_app(group):
     scene = build_scene(group, plate, _render_depth(group, paths, frame), frame)
     choice = group["sources"].value()
     scene["link"] = {"host": "nuke", "node": group.fullName(), "script": _slash(nuke.root().name()), "frame": frame, "version": 1, "manualPx": manual_px(group),
-                     "sources": LINK_SOURCES[choice], "lookOn": bool(group["look_on"].value())}
+                     "sources": LINK_SOURCES[choice], "lookOn": bool(group["look_on"].value()), "pixelAspect": _format(group).pixelAspect()}
     if lnuke.reads_scene(choice):
         try:
             lights = lnuke.scene_lights(group, frame)
@@ -385,6 +387,14 @@ def open_in_app(group):
             nuke.message("Lensed: Sources is %s; connect a 3D scene with a camera to the Scene input." % choice)
             return
         scene["link"]["sceneLights"] = lights
+    elif group.input(1) is not None:
+        # A 3D scene on the Scene input goes with the link on every Sources choice, so the app's Sources choice can switch to it; one that cannot be read is left out.
+        try:
+            lights = lnuke.scene_lights(group, frame)
+        except Exception:
+            lights = None
+        if lights and lights.get("camera"):
+            scene["link"]["sceneLights"] = lights
     view = view_transform(group)
     if view:
         scene["link"]["view"] = view
@@ -568,6 +578,11 @@ def apply_return(group, scene):
             if value is None or group.knob(name) is None:
                 continue
             group[name].setValue(bool(value) if kind == "b" else int(value) if kind == "i" else float(value))
+        # The app's Sources choice (link.sources) becomes the node's, before the manual source, whose switch depends on it.
+        choice = SOURCE_CHOICES.get(link.get("sources"))
+        if choice is not None and choice != group["sources"].value():
+            group["sources"].setValue(choice)
+            lnuke.knob_changed(group, group["sources"])
         mp = link.get("manualPx")
         # On Plate and Plate + 3D, the app's manual source switch is the node's Add manual source.
         if isinstance(mp, dict) and isinstance(mp.get("on"), bool) and lnuke.reads_plate(group["sources"].value()) and group.knob("manual_add") is not None:

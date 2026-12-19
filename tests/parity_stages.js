@@ -1,6 +1,6 @@
 // Stage checks of the parity page: three kernels drawn through the engine (renderLayers) against their CPU references in core/.
 // Lens blur: kernels/psf.wgsl on a synthetic plate against applyPsf of core/psf.js, with a black border wider than the kernel and, with lensBlur.edge "black" and "repeat", with none; the plate layer must match within PSF_TOLERANCE of the brightest plate value and keep the plate's sum within PSF_ENERGY_TOLERANCE.
-// Sensor response: kernels/response.wgsl on a synthetic plate against sensorResponse of core/response.js on the same plate, in five configurations of the response sections; the plate layer must equal the plate value for value, and the response, noise, and grain layers and their sum with the plate layer must match within RESPONSE_TOLERANCE of max(1, |CPU image value|), except a fraction RESPONSE_MISMATCH_FRACTION of values where float32 and float64 place a Poisson inversion on different sides of a step, and RESPONSE_AHD_MISMATCH_FRACTION with the AHD demosaic, where they can pick different directions at a near tie.
+// Sensor response: kernels/response.wgsl on a synthetic plate against sensorResponse of core/response.js on the same plate passed through, in five configurations of the response sections; the plate layer must equal the plate value for value, and the response, noise, and grain layers and their sum with the plate layer must match within RESPONSE_TOLERANCE of max(1, |CPU image value|), except a fraction RESPONSE_MISMATCH_FRACTION of values where float32 and float64 place a Poisson inversion on different sides of a step, and RESPONSE_AHD_MISMATCH_FRACTION with the AHD demosaic, where they can pick different directions at a near tie.
 // Lens contamination: the halos, scratch streaks, and smudge and haze scatter that kernels/contamination.wgsl draws into the contamination layer, against dustHaloAt and scatterValueAt of core/contamination.js at every pixel, with every component on, a haze texture, and two sources, on the Master Prime at f/2.8 at 480 by 360 and on the Double Gauss at 240 by 160; within CONTAMINATION_TOLERANCE of the layer's peak.
 // A third case puts drops and diffuse dust on both elements of the Double Gauss at f/8 and drops on a pane in front of it and dust on surface 1, and adds the defocused disks of diskValueAt, within CONTAMINATION_TOLERANCE.
 
@@ -251,7 +251,8 @@ export async function responseCheck(device) {
       // The plate layer of a plate the size of the sensor reads each texel once, so it is the plate itself.
       let plateDifferences = 0;
       for (let i = 0; i < plate.data.length; i++) if (gpu.plate[i] !== plate.data[i]) plateDifferences++;
-      const cpu = sensorResponse(plate, rig, RESPONSE_FRAME, grainTable(rig));
+      // The plate is the plate layer, which passes through the filter and the mosaic.
+      const cpu = sensorResponse(plate, rig, RESPONSE_FRAME, grainTable(rig), plate);
       let worst = 0;
       let mismatches = 0;
       let count = 0;

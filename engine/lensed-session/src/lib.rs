@@ -14,6 +14,6 @@ pub use lensed_gpu::{BudgetSetting, HostKind, MemoryReport, Trim};
 pub use color::Space;
 pub use document::DocumentOptions;
 pub use session::{
-    layer_mix, merged_rig, registry_layers, scene_light_emitters, EngineHandle, LayerImage, LightsError, MemoryPolicy, RenderCounts, Result, Session,
+    f_number_warning, layer_mix, merged_rig, registry_layers, scene_light_emitters, EngineHandle, LayerImage, LightsError, MemoryPolicy, RenderCounts, Result, Session,
     TrackedSource, ViewSettings, BEAUTY, COMPOSITE, VIEW_ROWS,
 };

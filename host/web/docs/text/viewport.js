@@ -3,7 +3,7 @@
 export const TEXT = {
   // Viewport header.
   'viewport.draft': 'Opens the draft settings: the viewport quality, when the viewport drafts, and the draft limits, all view settings kept out of the rig.',
-  'viewport.desqueeze': 'Stretches the view horizontally by the lens squeeze times the sensor pixel aspect, showing an anamorphic frame desqueezed (view only).',
+  'viewport.desqueeze': "Stretches the view horizontally by the plate's pixel aspect, or the lens squeeze times the sensor pixel aspect, showing the frame desqueezed (view only).",
   'viewport.display': 'Rolls highlights off to white and desaturates colors outside the display range when on, and clips each channel when off (view only).',
   'viewport.hostView': 'Shows the frame through the viewer transform of the linked host when on; present only while a host link sends a view (view only).',
   'viewport.native': 'Draws the viewport with the native engine of the desktop shell when on, or the browser WebGPU engine when off.',

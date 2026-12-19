@@ -10,7 +10,7 @@
 // With no plate loaded, a USD stage that authors a time code range opens as a sequence of its integer time codes, whose frame is the time passed to /api/usd/emitters.
 // A stage opened over a plate or plate sequence leaves it loaded; the Sources choice (sources.mode, sourceChoice.js) says whether the plate's sources, the stage's lights, or both are emitted.
 // The pane publishes app.frameProvider, which reads any frame's plate and emitters without changing the app's current frame, for the playback caches (host/web/play/sourceCache.js).
-// In a host window (setHost, from app.js openLink) the Input section is replaced by a read only block for the node's Sources choice (panes/hostSources.js), and no file can be opened.
+// In a host window (setHost, from app.js openLink) the Input section is replaced by a block for the node's Sources choice (panes/hostSources.js), a dropdown from Nuke, and no file can be opened.
 // The pane has two tabs (ui/tabs.js), Quick and Sources: the quick panel (panes/quickbar.js), which app.js mounts in quickDock, and the sections; the selected tab is saved per viewer, and a jump to a section selects the Sources tab.
 // The sections are built by sourcesInput.js, sourcesDepth.js, sourcesDetection.js, sourcesSequence.js, sourcesHostBlock.js, sourcesManual.js, and sourcesFlicker.js, which share one object (pane) for the controls, state, and functions they use from each other.
 // This file keeps the header, the layout, the emission, the source map, and the listeners.

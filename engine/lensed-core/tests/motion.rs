@@ -83,7 +83,9 @@ fn focusing_moves_the_first_group_and_leaves_the_sensor_in_place() {
     let l = lens_of(&near);
     let iris: lensed_core::rig::Iris = serde_json::from_value(near["iris"].clone()).unwrap();
     let open = near["lens"]["focus"]["openFNumber"].as_f64().unwrap();
-    let image = lensed_core::best_focus_z(&l, 2000.0, 550.0, Some((&iris, (open / iris.f_number).min(1.0)))).unwrap();
+    // With the iris mechanism on, the rig's iris has the scale normalization writes to lens.irisScale.
+    let scale = near["lens"]["irisScale"].as_f64().unwrap_or((open / iris.f_number).min(1.0)).min(1.0);
+    let image = lensed_core::best_focus_z(&l, 2000.0, 550.0, Some((&iris, scale))).unwrap();
     assert!((image - z(&near)).abs() < 1e-6, "image {image} against sensor {}", z(&near));
     // With sensor.focusPlane "paraxial" the paraxial image of the object lies on the sensor.
     doc["sensor"]["focusPlane"] = json!("paraxial");

@@ -186,7 +186,7 @@ export function installSequence(pane, app) {
       const image = await pane.decodeBrowserFile(file);
       plate = { name: file.name, kind: 'browser', frame: f, sequence: seq, ...image };
     } else {
-      plate = { name: baseName(seq.pattern), kind: 'exr', path: seq.pattern, frame: f, sequence: seq, width: seq.width, height: seq.height, display: null, colorspace: pane.colorspaceOf(pane.exr.info), inputSpace: pane.exr.inputSpace, video: !!seq.video };
+      plate = { name: baseName(seq.pattern), kind: 'exr', path: seq.pattern, frame: f, sequence: seq, width: seq.width, height: seq.height, display: null, colorspace: pane.colorspaceOf(pane.exr.info), inputSpace: pane.exr.inputSpace, video: !!seq.video, pixelAspect: seq.pixelAspect ?? null };
     }
     seqCache.plate = plate;
     seqCache.plates.set(f, plate);

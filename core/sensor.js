@@ -140,9 +140,18 @@ export function nominalSqueeze(lens) {
   }
 }
 
-// Returns the sensor height in mm a frame of cols by rows pixels sets on a normalized rig, as a loaded plate or a host's frame does (frame_sensor_height in lensed-core).
-// The plate is desqueezed when `plate` is true and sources.plateSqueeze is "desqueezed"; the squeeze is nominalSqueeze, so the height does not change with the focus.
-export function frameSensorHeight(rig, cols, rows, plate) {
+// Returns [width, height], the sensor size in mm a frame of cols by rows pixels sets on a normalized rig, as a loaded plate or a host's frame does (frame_sensor_size in lensed-core, docs/schema/sensor.md, Frame).
+// The plate is desqueezed when `plate` is true and sources.plateSqueeze is "desqueezed"; the squeeze is nominalSqueeze, so the size does not change with the focus.
+// With sensor.turn false, or for an anamorphic lens, the width stays and the height follows the frame.
+// With sensor.turn absent or true and a spherical lens a portrait frame turns the sensor: the frame's long side takes the width, or the height of a sensor written turned (sensor.turn true on a portrait own frame, sensor.cols by sensor.rows).
+export function frameSensorSize(rig, cols, rows, plate) {
+  const s = rig.sensor;
   const desqueezed = !!plate && (rig.sources?.plateSqueeze ?? 'desqueezed') === 'desqueezed';
-  return plateSensorHeight(rig.sensor.width, cols, rows, desqueezed ? nominalSqueeze(rig.lens) : 1, desqueezed);
+  const turn = typeof s.turn === 'boolean' ? s.turn : undefined;
+  return Array.from(wasm().sensor_frame_size(s.width, s.height, s.cols, s.rows, turn, nominalSqueeze(rig.lens), desqueezed, cols, rows));
+}
+
+// Returns the height of frameSensorSize.
+export function frameSensorHeight(rig, cols, rows, plate) {
+  return frameSensorSize(rig, cols, rows, plate)[1];
 }

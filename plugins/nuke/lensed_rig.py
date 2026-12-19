@@ -254,10 +254,15 @@ def _barrel_walls(data, group):
         data.setdefault("lens", {})["walls"] = None
 
 
+# The sensor fields whose override is a size the user typed: either one also sets sensor.turn false, so the frame keeps it as typed (docs/schema/sensor.md, Frame).
+TYPED_SENSOR_PATHS = ("sensor.width", "sensor.height")
+
+
 def set_value(group, path, v):
     """Sets a rig field: a row switch on the Group, any other field as an override.
     A barrel field edited while the rig file lists walls of its own also sets that list aside, since such a list overrides the barrel.
     A focus distance set while sensor.z is a number also sets sensor.z to "auto".
+    A sensor width or height (TYPED_SENSOR_PATHS) also sets sensor.turn false.
     A depthOfField field follows the rules of the quality (dof_overrides)."""
     if path in ROW_KNOBS and group.knob(ROW_KNOBS[path]) is not None:
         group[ROW_KNOBS[path]].setValue(bool(v))
@@ -272,6 +277,9 @@ def set_value(group, path, v):
     # A focus distance set while the sensor plane is fixed also sets sensor.z to "auto", since only an automatic sensor plane focuses at sensor.focusDistanceMm (docs/schema/sensor.md).
     if path == "sensor.focusDistanceMm" and value(group, "sensor.z", None, data) != "auto":
         data.setdefault("sensor", {})["z"] = "auto"
+    # A sensor size set here is kept as set: the sensor does not turn with a portrait frame.
+    if path in TYPED_SENSOR_PATHS:
+        data.setdefault("sensor", {})["turn"] = False
     node = data
     parts = path.split(".")
     for part in parts[:-1]:
@@ -295,8 +303,13 @@ def _throat_from_barrel(group, data):
 
 
 def clear_value(group, path):
-    """Removes a field's override, so it renders with the rig file's value again."""
+    """Removes a field's override, so it renders with the rig file's value again.
+    A sensor width or height cleared while neither is overridden any more also clears the sensor.turn override that set_value wrote."""
     data = overrides(group)
+    if path in TYPED_SENSOR_PATHS and not any(p != path and is_overridden(group, p, data) for p in TYPED_SENSOR_PATHS):
+        sensor = data.get("sensor")
+        if isinstance(sensor, dict):
+            sensor.pop("turn", None)
     parts = path.split(".")
     chain = [data]
     for part in parts[:-1]:
