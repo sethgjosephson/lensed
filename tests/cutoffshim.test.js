@@ -24,6 +24,8 @@ function compute() {
     const doc = JSON.parse(readFileSync(join(ROOT, p), 'utf8'));
     if (doc.sensor) doc.sensor.focusPlane = 'paraxial';
     if (doc.iris) delete doc.iris.mechanism;
+    // They were computed with a starburst size of 40.
+    if (doc.starburst) doc.starburst.size = 40;
     return doc;
   };
   // Typed arrays as plain arrays, NaN and infinities as strings, so JSON keeps them.

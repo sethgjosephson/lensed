@@ -192,7 +192,7 @@
     },
     "stages.starburst.billboards": {
       "bytes": 64,
-      "fnv": "8e1e9b206a19ee7c"
+      "fnv": "a53006942b6a3650"
     },
     "stages.starburst.outlines": {
       "bytes": 16,
@@ -200,7 +200,7 @@
     },
     "stages.starburst.params": {
       "bytes": 32,
-      "fnv": "4c2e7c48b490cfce"
+      "fnv": "f5e28888593c4cd4"
     },
     "stages.starburst.texture.levels.0": {
       "bytes": 2097152,
@@ -444,7 +444,7 @@
     },
     "stages.starburst.billboards": {
       "bytes": 64,
-      "fnv": "0358006efa879696"
+      "fnv": "6301d6c96fd058a0"
     },
     "stages.starburst.outlines": {
       "bytes": 16,
@@ -452,7 +452,7 @@
     },
     "stages.starburst.params": {
       "bytes": 32,
-      "fnv": "4c2e7c48b490cfce"
+      "fnv": "f5e28888593c4cd4"
     },
     "stages.starburst.texture.levels.0": {
       "bytes": 2097152,
@@ -774,7 +774,7 @@
     },
     "stages.starburst.billboards": {
       "bytes": 64,
-      "fnv": "3b2878df5f212443"
+      "fnv": "dcc99ee0e23fb62a"
     },
     "stages.starburst.outlines": {
       "bytes": 16,
@@ -782,7 +782,7 @@
     },
     "stages.starburst.params": {
       "bytes": 32,
-      "fnv": "4c2e7c48b490cfce"
+      "fnv": "f5e28888593c4cd4"
     },
     "stages.starburst.texture.levels.0": {
       "bytes": 2097152,
@@ -1020,7 +1020,7 @@
     },
     "stages.starburst.billboards": {
       "bytes": 192,
-      "fnv": "e7d0acf5b8448d2c"
+      "fnv": "4ba8b82dffc7f438"
     },
     "stages.starburst.fields.0.levels.0": {
       "bytes": 2097152,
@@ -1208,7 +1208,7 @@
     },
     "stages.starburst.params": {
       "bytes": 32,
-      "fnv": "4c2e7c48b490cfce"
+      "fnv": "f5e28888593c4cd4"
     },
     "stages.starburst.texture.levels.0": {
       "bytes": 2097152,
@@ -1446,7 +1446,7 @@
     },
     "stages.starburst.billboards": {
       "bytes": 384,
-      "fnv": "31bfad1cde03d31f"
+      "fnv": "df83c5eb86728f97"
     },
     "stages.starburst.fields.0.levels.0": {
       "bytes": 2097152,
@@ -1814,7 +1814,7 @@
     },
     "stages.starburst.params": {
       "bytes": 32,
-      "fnv": "4c2e7c48b490cfce"
+      "fnv": "f5e28888593c4cd4"
     },
     "stages.starburst.texture.levels.0": {
       "bytes": 2097152,
@@ -2062,7 +2062,7 @@
     },
     "stages.starburst.billboards": {
       "bytes": 64,
-      "fnv": "80dc82c64780c64f"
+      "fnv": "7f8e2952484412f6"
     },
     "stages.starburst.outlines": {
       "bytes": 16,
@@ -2070,7 +2070,7 @@
     },
     "stages.starburst.params": {
       "bytes": 32,
-      "fnv": "1391d7bff2e6993c"
+      "fnv": "fec84ded82ecea4f"
     },
     "stages.starburst.texture.levels.0": {
       "bytes": 2097152,
@@ -2308,7 +2308,7 @@
     },
     "stages.starburst.billboards": {
       "bytes": 4096,
-      "fnv": "28362bc54228d78e"
+      "fnv": "9ce4344445957822"
     },
     "stages.starburst.outlines": {
       "bytes": 16,
@@ -2316,7 +2316,7 @@
     },
     "stages.starburst.params": {
       "bytes": 32,
-      "fnv": "4c2e7c48b490cfce"
+      "fnv": "f5e28888593c4cd4"
     },
     "stages.starburst.texture.levels.0": {
       "bytes": 2097152,
@@ -2556,7 +2556,7 @@
     },
     "stages.starburst.billboards": {
       "bytes": 64,
-      "fnv": "4a9299eb89176d2c"
+      "fnv": "e7069c565e114a5f"
     },
     "stages.starburst.outlines": {
       "bytes": 16,
@@ -2564,7 +2564,7 @@
     },
     "stages.starburst.params": {
       "bytes": 32,
-      "fnv": "4c2e7c48b490cfce"
+      "fnv": "f5e28888593c4cd4"
     },
     "stages.starburst.texture.levels.0": {
       "bytes": 2097152,
