@@ -2912,7 +2912,7 @@ fn closest_focus(image: &dyn Fn(f64) -> Result<f64, RigError>, asked: f64) -> Re
         x1 = c;
         g1 = fc;
     }
-    Ok((x1 > 0.0 && g1.abs() <= MOTION_TOLERANCE_MM).then(|| 1.0 / x1))
+    Ok((x1 > 0.0 && g1.abs() <= MOTION_TOLERANCE_MM).then_some(1.0 / x1))
 }
 
 // The slope of the axial paraxial ray of the y z section behind the last surface, for an object at `distance` mm in front of the first vertex at 550 nm; it is 0 where the image lies at infinity (crate::sensor::focus_z).
