@@ -1,5 +1,5 @@
 // Shared declarations of the lensed OpenFX plugin: parameter names, the rig field tables, the per instance state, and the functions its translation units call in each other.
-// lensed_ofx.cpp holds the load, describe, instance, and entry actions; lensed_ofx_params.cpp the parameters and their sync with the rig; lensed_ofx_render.cpp the render action; lensed_ofx_overlay.cpp the viewer overlay.
+// lensed_ofx.cpp holds the load, describe, instance, and entry actions; lensed_ofx_params.cpp the parameters and their sync with the rig; lensed_ofx_render.cpp the render action; lensed_ofx_overlay.cpp the viewer overlay; lensed_ofx_link.cpp the Open in Lensed button.
 
 #ifndef LENSED_OFX_H
 #define LENSED_OFX_H
@@ -8,6 +8,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <climits>
 #include <cstdlib>
@@ -235,6 +236,28 @@ struct Instance {
     };
     std::vector<Mark> tracks;
     double tracksTime = -1e300;
+    // The frame whose plate the engine holds as the last render set it, which Open in Lensed sends when the host delivers no image outside a render.
+    struct HeldFrame {
+        bool valid = false;
+        double time = 0.0;
+        OfxRectI bounds = {0, 0, 0, 0};
+        double scale[2] = {1.0, 1.0};
+        int colorspace = 0;
+    };
+    HeldFrame held;
+    // Set while Open in Lensed waits for the app, and once the host has destroyed the effect.
+    std::atomic<bool> linking{false};
+    std::atomic<bool> destroyed{false};
+    // The number of this instance in the names of its link files, 0 before its first (effectName).
+    unsigned linkId = 0;
+    // The overlay handle being dragged (an index of kHandles in lensed_ofx_overlay.cpp, -1 for none): the value it would set, the pen's offset from the handle, and where and when the pen last was; dragLock guards it.
+    std::mutex dragLock;
+    struct Drag {
+        int handle = -1;
+        double x = 0.0, y = 0.0, offsetX = 0.0, offsetY = 0.0, penX = 0.0, penY = 0.0, time = 0.0;
+        bool moved = false;
+    };
+    Drag drag;
     ~Instance() {
         if (engine) lensed_engine_destroy(engine);
     }
@@ -242,6 +265,33 @@ struct Instance {
 
 // The host's instance data pointer holds a shared pointer, so a render that is running keeps its Instance alive when the host destroys the effect meanwhile.
 using InstancePtr = std::shared_ptr<Instance>;
+
+// Sets parameters from the plugin itself: the instance changed actions those sets raise are ignored while it is in scope.
+struct Syncing {
+    Instance &inst;
+    explicit Syncing(Instance &i) : inst(i) {
+        inst.syncing++;
+    }
+    ~Syncing() {
+        inst.syncing--;
+    }
+};
+
+// A frame read for Open in Lensed (captureFrame): the rig inputs as the engine took them, the plate and the depth layers rows top first, and how the plate's pixels sit in canonical coordinates.
+struct LinkFrame {
+    std::string rigText, overrides, patch, viewRows;
+    std::vector<float> plate, depthRgba, depthMm;
+    int width = 0, height = 0, depthWidth = 0, depthHeight = 0, depthLayers = 0;
+    int colorspace = 0;
+    long long frame = 0;
+    double time = 0.0;
+    OfxRectI bounds = {0, 0, 0, 0};
+    double scale[2] = {1.0, 1.0};
+    // Whether the frame is the last render's, since the host delivered no image.
+    bool held = false;
+    // Why no frame was read, a sentence for the user.
+    std::string error;
+};
 
 InstancePtr instanceOf(OfxImageEffectHandle effect);
 OfxParamHandle param(OfxImageEffectHandle effect, const char *name);
@@ -251,6 +301,7 @@ OfxParamHandle param(OfxImageEffectHandle effect, const char *name);
 
 // Group parameters of the tabs and of the sections that are not rig field sections.
 const char *const kTabLensed = "tab_lensed";
+const char *const kTabDof = "tab_dof";
 const char *const kTabSources = "tab_sources";
 const char *const kTabLens = "tab_lens";
 const char *const kTabFlare = "tab_flare";
@@ -261,8 +312,25 @@ const char *const kSectionLook = "section_look";
 const char *const kSectionSources = "section_sources";
 const char *const kSectionInput = "section_input";
 const char *const kSection3dScene = "section_3d_scene";
+// The groups of kRigSections whose fields sit in DoF: the Focus section's field in section_focus, and the Depth of field section's after its switch, kDofEnabledPath.
+const char *const kSectionFlareFocus = "section_flare_focus";
+const char *const kSectionDepthOfField = "section_flare_depth_of_field";
+const char *const kDofEnabledPath = "depthOfField.enabled";
+// The parts of the contamination section, each a group: the section's own fields, then each element's (contamination.<element>.*), as CONTAMINATION_PARTS of plugins/ae/src/params.rs.
+struct ContaminationPart {
+    const char *element, *name, *label;
+};
+const ContaminationPart kContaminationParts[] = {
+    {"", "section_contamination_contamination_settings", "Contamination settings"},
+    {"front", "section_contamination_front", "Front element"},
+    {"rear", "section_contamination_rear", "Rear element"},
+    {"pane", "section_contamination_pane", "Pane"},
+    {"inner", "section_contamination_inner", "Inner surface"},
+};
+const int kContaminationPartCount = 5;
 const char *const kParamLens = "lens";
 const char *const kParamResetToLens = "resetToLens";
+const char *const kParamOpenApp = "openApp";
 const char *const kParamBarrelPreset = "barrelPreset";
 const char *const kParamContaminationPreset = "contaminationPreset";
 // The last option of the Lens choice: the rig file is not one of the library's.
@@ -295,6 +363,16 @@ OfxStatus clipPreferences(OfxPropertySetHandle outArgs);
 void syncRig(OfxImageEffectHandle effect, Instance &inst);
 // Whether each row of kRowSwitches is on in the rig file under the overrides, then whether the rig names an edge finish (lensed_rig_rows_on); false when the rig does not read.
 bool rowsOn(const std::string &rigText, const std::string &overrides, std::vector<bool> &out);
+// The current values of a string and of an integer, boolean, or choice parameter, and the text of the rig file.
+std::string stringParam(OfxImageEffectHandle effect, const char *name);
+int intParam(OfxImageEffectHandle effect, const char *name);
+std::string rigText(OfxImageEffectHandle effect);
+void setIntParam(OfxImageEffectHandle effect, Instance &inst, const char *name, int v);
+std::vector<std::string> splitLines(const std::string &text);
+bool jsonNumber(const std::string &text, double &out);
+bool jsonNumbers(const std::string &text, std::vector<double> &out);
+bool sameNumber(double x, double y);
+std::string jsonDouble(double v);
 // The index of a row in kRowSwitches, or -1.
 int rowIndex(const std::string &key);
 // Each view row's Enable as the one time conversion sets it, from the Enable values of gViewRows, Switch sections, and the rows the rig has on.
@@ -319,7 +397,15 @@ OfxStatus instanceChanged(OfxImageEffectHandle effect, OfxPropertySetHandle inAr
 void debugLog(const char *format, ...);
 OfxStatus framesNeeded(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs, OfxPropertySetHandle outArgs);
 OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs);
+// Reads the frame at the time of `inArgs` as a render does, up to its plate, and draws nothing; the last render's frame stands in when the host delivers no image.
+OfxStatus captureFrame(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs, LinkFrame &out);
+double clipPixelAspect(OfxImageEffectHandle effect, const char *clipName);
 
+// The Open in Lensed button (lensed_ofx_link.cpp): hands the frame and its look to the app, waits for its answer, and applies an accepted one.
+void openInApp(OfxImageEffectHandle effect, const InstancePtr &inst, OfxPropertySetHandle inArgs);
+
+// Asks the host to draw its own handle for a 2D parameter being described, where the host says it has one (lensed_ofx_overlay.cpp).
+void requestHostHandle(OfxPropertySetHandle paramProps);
 // The overlay's entry (lensed_ofx_overlay.cpp), named in describe.
 OfxStatus overlayMain(const char *action, const void *handle, OfxPropertySetHandle inArgs, OfxPropertySetHandle outArgs);
 

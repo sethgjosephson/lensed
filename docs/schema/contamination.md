@@ -152,6 +152,7 @@ Specular and scattered light (Goodman, Statistical Optics, section 8.2; `Shares`
 
 - A structure of mean amplitude `<t>` and mean intensity transmission `<|t|^2>` keeps the specular share `|<t>|^2` in the image and scatters `<|t|^2> - |<t>|^2`.
 - The shares are taken over the axial iris at 550 nm.
+- The specular share at another wavelength is the share at 550 nm times `spectral`, the ratio of the smudges', the hazes', and the ridges' specular shares there to those at 550 nm (`Fractions::spectral`, `scatterFractions`).
 
 | Structure | Specular share | Scattered share | Transmitted share |
 |---|---|---|---|
@@ -163,8 +164,8 @@ Specular and scattered light (Goodman, Statistical Optics, section 8.2; `Shares`
 | Dust or scratch texture of transmission `T` | `<sqrt T>^2` | `<T> - <sqrt T>^2` | `<T>` |
 
 - `u` is the mean over the axial iris of the dust's intensity transmission as the iris mask draws it (`discCoverage` at the mask's texel, 2 / 512). Drops and specks share `1 - u` in proportion to the fraction each covers alone (`coveredSplit`).
-- The iris mask is the local intensity transmission times the mask gain: for the dust, the scratches, and the textures their specular share over their transmitted share, and the ridges' specular share (`maskGain`). The direct path and the ghosts carry the specular light, and their radiance cap takes the specular share of the whole screen.
-- Each component's patterns carry its scattered share times the specular share of the other components. Light scattered twice is not drawn.
+- The iris mask is the local intensity transmission times the mask gain: for the dust, the scratches, and the textures their specular share over their transmitted share, and the ridges' specular share (`maskGain`). The direct path and the ghosts carry the specular light, and their radiance cap takes the specular share of the whole screen. The mask holds the transmission at 550 nm; the light and the cap of each path at a wavelength are multiplied by `spectral` there (`meshes` in `engine/lensed-gpu/src/pack.rs`), so a smudge's local transmission keeps its 550 nm shape at every wavelength.
+- Each component's patterns carry its scattered share times the specular share of the other components, each at the pattern's wavelength. The halos and the disks take the mean of `spectral` over each color channel's weights and the source's spectrum. Light scattered twice is not drawn.
 - The glare halos and veil carry the transmitted share of the whole screen, and the patterns lose the glare's share `glare.gain * (fraction + veil)` (`glare_share`), as the disk does.
 
 `drops`:

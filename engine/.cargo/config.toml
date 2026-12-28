@@ -1,0 +1,3 @@
+# The GPU log and the step files of what cargo runs here go to target/logs, apart from those of the app and the plugins (lensed-gpu/README.md, GPU log).
+[env]
+LENSED_LOG_DIR = { value = "target/logs", relative = true }

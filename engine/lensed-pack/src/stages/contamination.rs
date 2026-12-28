@@ -1073,8 +1073,45 @@ pub struct Fractions {
     // Per smudge and per haze, one fraction per wavelength.
     pub smudge: Vec<Vec<f64>>,
     pub haze: Vec<Vec<f64>>,
+    // Per ridge piece, one fraction per wavelength over its length inside the axial iris.
+    pub ridge: Vec<Vec<f64>>,
+    // Per wavelength, the specular share of the screen there over that at the auto focus wavelength (Shares::specular): the product over the smudges, the hazes, and the ridges, whose phase falls as 1 / lambda.
+    pub spectral: Vec<f64>,
     scratches: Vec<ScratchFraction>,
     pub shares: Shares,
+}
+
+impl Fractions {
+    // The factor per wavelength from a component's weight at the auto focus wavelength (Shares::others) to its weight at each wavelength: `spectral` over the same ratio of the component's own specular share.
+    // `own` is the component's own specular share at the auto focus wavelength with its axial scattered fractions per wavelength, None for one whose share is the same at every wavelength.
+    fn spectral_others(&self, own: Option<(f64, &[f64])>) -> Vec<f64> {
+        match own {
+            None => self.spectral.clone(),
+            Some((share, f)) => self.spectral.iter().zip(f).map(|(&s, &v)| if v < 1.0 { (s * share) / (1.0 - v) } else { 0.0 }).collect(),
+        }
+    }
+
+    // `spectral` per color channel for a source of spectrum `lamp` (None for smooth), its mean over the wavelengths weighted by the channel's weights times the source's unit power.
+    fn spectral_color(&self, lambdas: &[f64], lamp: Option<&str>) -> [f64; 3] {
+        if self.spectral.iter().all(|&s| s == 1.0) {
+            return [1.0; 3];
+        }
+        let weights = spectral_rgb_weights(lambdas, WorkingSpace::Rec709);
+        let unit = lamp.and_then(|n| spectrum_unit_power(Some(n), lambdas, WorkingSpace::Rec709));
+        std::array::from_fn(|c| {
+            let (mut sum, mut total) = (0.0, 0.0);
+            for (w, &s) in self.spectral.iter().enumerate() {
+                let k = weights[w][c] * unit.as_ref().map_or(1.0, |u| u[w]);
+                sum += k * s;
+                total += k;
+            }
+            if total > 0.0 {
+                sum / total
+            } else {
+                1.0
+            }
+        })
+    }
 }
 
 // What each component of the screen leaves in the image and lets through, over the axial iris at the auto focus wavelength, screenShares in core/contamination.js.
@@ -1446,7 +1483,16 @@ pub fn scatter_fractions(rig: &Rig, model: &Model, lambdas: &[f64]) -> Fractions
     let mut shares = screen_shares(rig, model, &samples, area);
     shares.pane = pane_particles(rig, model.geometry.efl).depth;
     shares.inner = inner_particles(rig).map_or(0.0, |(_, depth)| depth);
-    Fractions { iris_area_uv: area, dust, smudge, haze, scratches, shares }
+    let ridge: Vec<Vec<f64>> = model
+        .ridges
+        .iter()
+        .map(|r| ridge_fraction(r, model.smudges[r.smudge].index, length_inside(iris, scale, r.u0, r.v0, r.u1, r.v1, 0.0, 0.0), area, lambdas))
+        .collect();
+    let spectral = {
+        let parts = || shares.smudge.iter().zip(&smudge).chain(shares.haze.iter().zip(&haze)).chain(shares.ridge.iter().zip(&ridge));
+        (0..lambdas.len()).map(|w| parts().fold(1.0, |p, (&s, f): (&f64, &Vec<f64>)| if s > 0.0 { p * ((1.0 - f[w]) / s) } else { p })).collect()
+    };
+    Fractions { iris_area_uv: area, dust, smudge, haze, ridge, spectral, scratches, shares }
 }
 
 // The shares of the screen over the axial iris (Shares), from the iris samples and area of scatter_fractions and its dust fractions, screenShares in core/contamination.js.
@@ -1849,7 +1895,7 @@ fn contamination_sources(
     let geo = &model.geometry;
     let efl = geo.efl;
     // Every pattern carries contamination.gain and is drawn into the contamination layer whether or not the starburst and the glare are on.
-    // A component's scatter is weighted by the specular share of the other components (Shares::others), and the glare takes its share of the scattered light as it takes the specular light (glare_share).
+    // A component's scatter is weighted by the specular share of the other components (Shares::others) at each wavelength (Fractions::spectral_others, in its component rows), and the glare takes its share of the scattered light as it takes the specular light (glare_share).
     let sh = &fractions.shares;
     let gain = rig.contamination.gain * (1.0 - glare_share(rig));
     let weight = |own: f64| gain * sh.others(model, own);
@@ -1883,7 +1929,7 @@ fn contamination_sources(
             let z = &model.hazes[k];
             let l = geo.elements[z.element].distance_mm;
             let w = (l * nm) / (std::f64::consts::SQRT_2 * PI * z.correlation_um * 1e-3);
-            components.push(f.clone());
+            components.push(f.iter().zip(fractions.spectral_others(Some((sh.haze[k], f)))).map(|(v, s)| v * s).collect());
             defs.push(ScatterDef {
                 element: z.element,
                 kind: SCATTER_GAUSSIAN,
@@ -1950,6 +1996,16 @@ fn contamination_sources(
     let mut glare_scatter = vec![];
     let mut scatter = vec![];
     let samples = source_samples(rig, model);
+    // Per definition with fractions of its source's own, the factor per wavelength of its component rows (Fractions::spectral_others).
+    let spectral: Vec<Vec<f64>> = defs
+        .iter()
+        .map(|d| match d.own {
+            Some(OwnFraction::Smudge(i)) => fractions.spectral_others(Some((sh.smudge[i], &fractions.smudge[i]))),
+            Some(OwnFraction::Ridge(i)) => fractions.spectral_others(Some((sh.ridge[i], &fractions.ridge[i]))),
+            Some(OwnFraction::Scratch(_)) => fractions.spectral_others(None),
+            None => vec![],
+        })
+        .collect();
     // Component rows of the shared components weighted by a lamp spectrum, by component and spectrum.
     let mut lamp_components: Vec<((u32, String), u32)> = vec![];
     for em in emitters {
@@ -1962,6 +2018,8 @@ fn contamination_sources(
                 None => f.clone(),
             }
         };
+        // The dust's scatter takes the other components' specular share per color channel, since its halo rows are RGB.
+        let tint = fractions.spectral_color(lambdas, lamp);
         // The rear element source is traced only when a pattern needs it, as sourceOf does.
         let source = pattern_source(rig, em, efl, plate_loaded, lambdas, delivered)?;
         let source_of = |_e: usize| -> Result<Option<PatternSource>, Error> { Ok(source) };
@@ -2007,7 +2065,7 @@ fn contamination_sources(
                     element: e,
                     weights,
                     spectrum: lamp.map(|n| n.to_string()),
-                    color: p.energy.map(|v| v * w),
+                    color: std::array::from_fn(|c| p.energy[c] * w * tint[c]),
                     sigma: p.sigma,
                     fixed: None,
                 });
@@ -2027,7 +2085,7 @@ fn contamination_sources(
                         element: 1,
                         weights: vec![],
                         spectrum: None,
-                        color: p.color.map(|v| v * w * share),
+                        color: std::array::from_fn(|c| p.color[c] * w * share * tint[c]),
                         sigma: p.sigma,
                         fixed: Some(row.clone()),
                     });
@@ -2058,9 +2116,10 @@ fn contamination_sources(
                 },
                 None => {
                     let own = own_fractions!();
+                    let at_waves = |f: &Vec<f64>| -> Vec<f64> { f.iter().zip(&spectral[k]).map(|(v, s)| v * s).collect() };
                     let mut single = |f: &Vec<f64>| {
                         if f.iter().any(|&v| v > 0.0) {
-                            components.push(weigh(f));
+                            components.push(weigh(&at_waves(f)));
                             placed.push(((components.len() - 1) as u32, d.axis, d.wedge));
                         }
                     };
@@ -2069,7 +2128,7 @@ fn contamination_sources(
                         Some(OwnFraction::Smudge(i)) => {
                             let wedge = if model.smudges[i].wipe_radius > 0.0 { spread_of(PI / WIPE_BINS as f64) } else { 0.0 };
                             for (across, f) in &own.smudge[i] {
-                                components.push(weigh(f));
+                                components.push(weigh(&at_waves(f)));
                                 placed.push(((components.len() - 1) as u32, [across.cos(), across.sin()], wedge));
                             }
                         }
@@ -2149,8 +2208,9 @@ fn scatter_extent(s: &Scatter, lambda_max_nm: f64, sigma_px: f64, sensor: [f64; 
     [SCATTER_REACH * sa, SCATTER_REACH * hypot2(sb, s.wedge * SCATTER_REACH * sa)]
 }
 
-// The iris screen tables for an iris mask of `size` texels per side, with the uniform mask gain of the screen's shares (Shares::mask_gain) and the screen's specular share (Shares::specular).
-fn screen_section(model: &Model, shares: &Shares, size: u32) -> scene::DustScreen {
+// The iris screen tables for an iris mask of `size` texels per side, with the uniform mask gain of the screen's shares (Shares::mask_gain), the screen's specular share (Shares::specular), and that share's ratio per wavelength (Fractions::spectral).
+fn screen_section(model: &Model, fractions: &Fractions, size: u32) -> scene::DustScreen {
+    let shares = &fractions.shares;
     let g = model.grid;
     let dc = &model.disc_cells;
     let sc = &model.seg_cells;
@@ -2191,6 +2251,7 @@ fn screen_section(model: &Model, shares: &Shares, size: u32) -> scene::DustScree
         cells: Blob(padded16(u32_bytes(&cells))),
         composed: model.composed.as_ref().map(|c| scene::Image1 { width: c.width, height: c.height, data: Blob(f32_bytes(&c.data)) }),
         specular: shares.specular(model),
+        spectral: if fractions.spectral.iter().all(|&s| s == 1.0) { vec![] } else { fractions.spectral.clone() },
     }
 }
 
@@ -2344,7 +2405,8 @@ fn disk_section(
         }
         let rgb = emitter_layer_color(em.radiance, lamp_name(em), ctx.lambdas, WorkingSpace::Rec709);
         let Some(e) = emitter_energy_with(rig, em, efl, rgb) else { continue };
-        let color = e.map(|v| v * k);
+        let tint = fractions.spectral_color(ctx.lambdas, lamp_name(em));
+        let color: [f64; 3] = std::array::from_fn(|c| e[c] * k * tint[c]);
         for c in 0..3 {
             dust[c] += color[c];
         }
@@ -2365,6 +2427,7 @@ fn disk_section(
             let cols = disks::PLATE_LIGHT_COLS;
             let rows = ((cols as f64 * rig.sensor.height) / rig.sensor.width).round().max(1.0) as usize;
             let texel = (rig.sensor.width / w as f64) * (rig.sensor.height / h as f64);
+            let tint = fractions.spectral_color(ctx.lambdas, None);
             let mut cells = vec![[0.0f64; 3]; cols * rows];
             for y in 0..h {
                 let cy = ((y * rows) / h).min(rows - 1);
@@ -2384,7 +2447,7 @@ fn disk_section(
                 if !(e[0] + e[1] + e[2] > 0.0) {
                     continue;
                 }
-                let color = e.map(|v| v * k);
+                let color: [f64; 3] = std::array::from_fn(|c| e[c] * k * tint[c]);
                 for c in 0..3 {
                     dust[c] += color[c];
                 }
@@ -2529,7 +2592,7 @@ fn build_kept(ctx: &StageContext) -> Result<Kept, Error> {
         None => (None, None),
     };
     let screen = match (&model, &fractions) {
-        (Some(m), Some(f)) if 2.0 / size as f64 <= SCREEN_MARGIN => Some(screen_section(m, &f.shares, size)),
+        (Some(m), Some(f)) if 2.0 / size as f64 <= SCREEN_MARGIN => Some(screen_section(m, f, size)),
         _ => None,
     };
     let disks = match (&model, &fractions) {
@@ -3029,12 +3092,13 @@ mod wire {
         w.f(f.iris_area_uv);
         w.f(f.dust[0]);
         w.f(f.dust[1]);
-        for list in [&f.smudge, &f.haze] {
+        for list in [&f.smudge, &f.haze, &f.ridge] {
             w.u(list.len() as u64);
             for v in list {
                 w.f64s(v);
             }
         }
+        w.f64s(&f.spectral);
         w.u(f.scratches.len() as u64);
         for s in &f.scratches {
             w.u(s.index as u64);
@@ -3269,13 +3333,14 @@ mod wire {
     fn tables_of(r: &mut Reader) -> Result<Option<(Fractions, HaloKernel)>, Error> {
         let iris_area_uv = get!(r.f());
         let dust = [get!(r.f()), get!(r.f())];
-        let mut lists: [Vec<Vec<f64>>; 2] = [vec![], vec![]];
+        let mut lists: [Vec<Vec<f64>>; 3] = [vec![], vec![], vec![]];
         for list in lists.iter_mut() {
             for _ in 0..get!(r.n()) {
                 list.push(get!(r.f64s()));
             }
         }
-        let [smudge, haze] = lists;
+        let [smudge, haze, ridge] = lists;
+        let spectral = get!(r.f64s());
         let mut scratches = vec![];
         for _ in 0..get!(r.n()) {
             let index = get!(r.n());
@@ -3286,14 +3351,14 @@ mod wire {
         let drops = [get!(r.f()), get!(r.f())];
         let specks = [get!(r.f()), get!(r.f())];
         let scratch = get!(r.f64s());
-        let ridge = get!(r.f64s());
+        let ridge_share = get!(r.f64s());
         let texture = get!(r.f64s()).chunks(2).map(|c| [c[0], c[1]]).collect();
         let shares = Shares {
             dust: dust_share,
             drops,
             specks,
             scratch,
-            ridge,
+            ridge: ridge_share,
             texture,
             smudge: get!(r.f64s()),
             haze: get!(r.f64s()),
@@ -3310,7 +3375,7 @@ mod wire {
             let name = known(&get!(r.text()), &SPECTRUM_PRESETS)?;
             lamp_rows.push((name, [get!(r.opt_f32s()), get!(r.opt_f32s())]));
         }
-        Ok(Some((Fractions { iris_area_uv, dust, smudge, haze, scratches, shares }, HaloKernel { count, scale_mm, u_max, extent_mm, bin_rows, lamp_rows })))
+        Ok(Some((Fractions { iris_area_uv, dust, smudge, haze, ridge, spectral, scratches, shares }, HaloKernel { count, scale_mm, u_max, extent_mm, bin_rows, lamp_rows })))
     }
 
     // What put_kept wrote, with the screen built again from the model; Ok(None) when the bytes end early.
@@ -3322,7 +3387,7 @@ mod wire {
         let (fractions, kernel) = get!(tables_of(r)?);
         let disks = get!(disks_of(r));
         let size = IRIS_SIZE;
-        let screen = if 2.0 / size as f64 <= SCREEN_MARGIN { Some(screen_section(&m, &fractions.shares, size)) } else { None };
+        let screen = if 2.0 / size as f64 <= SCREEN_MARGIN { Some(screen_section(&m, &fractions, size)) } else { None };
         Ok(Some(Kept { model: Some(m), screen, fractions: Some(fractions), kernel: Some(kernel), disks, own: HashMap::new(), delivered: HashMap::new() }))
     }
 }
@@ -3399,6 +3464,30 @@ mod tests {
             } else {
                 // Light scattered by both elements is left out: the sum lies between the specular share and the transmitted share.
                 assert!(total <= transmitted + 1e-9 && total > specular, "{components:?} {sides:?}: {total} against {transmitted}");
+            }
+        }
+    }
+
+    // At every wavelength the light the meshes keep (Shares::specular times Fractions::spectral) and the light the patterns of a source on the axis carry there add up to the light the screen lets through, less the light scattered twice, for the phase structures, whose scatter grows toward the blue.
+    #[test]
+    fn specular_and_scattered_light_add_up_at_every_wavelength() {
+        let cases: [(&[&str], &[&str]); 5] =
+            [(&["smudge"], &["front"]), (&["smudge"], &["rear"]), (&["haze"], &["front"]), (&["haze"], &["rear"]), (&["smudge", "haze"], &["front", "rear"])];
+        let lambdas = lensed_core::color::wavelength_samples(9);
+        let emitters = [Emitter { angular_radius: 0.005, ..crate::gate::emitter_at(0.0, 0.0, 0.3, 1.0) }];
+        for (components, sides) in cases {
+            let rig = rig_with(components, sides);
+            let model = model(&rig, &TextureImages::default()).unwrap().expect("model");
+            let fr = scatter_fractions(&rig, &model, &lambdas);
+            let energy = pattern_source(&rig, &emitters[0], model.geometry.efl, false, &lambdas, &mut HashMap::new()).unwrap().expect("source").energy[1];
+            let sources = contamination_sources(&rig, &model, &emitters, &lambdas, &fr, &mut HashMap::new(), &mut HashMap::new(), false, &[None, None]).unwrap();
+            assert!(fr.spectral[0] < 1.0 && fr.spectral[8] > 1.0, "{components:?}: the blue scatters more than the red");
+            for (w, lambda) in lambdas.iter().enumerate() {
+                let specular = fr.shares.specular(&model) * fr.spectral[w];
+                let scattered: f64 = sources.scatter.iter().map(|s| s.color[1] / energy * sources.fractions[s.component as usize * lambdas.len() + w] as f64).sum();
+                let (total, twice) = (specular + scattered, (1.0 - specular).powi(2));
+                println!("{components:?} {sides:?} {lambda} nm: specular {specular:.6}, scattered {scattered:.6}, sum {total:.6}");
+                assert!(total <= 1.0 + 1e-4 && total >= 1.0 - twice - 1e-4, "{components:?} {sides:?} at {lambda} nm: {total}");
             }
         }
     }

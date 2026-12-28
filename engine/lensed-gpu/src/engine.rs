@@ -525,7 +525,27 @@ impl Engine {
         let kernels = Kernels::load(options.kernels.as_deref())?;
         let gpu = Gpu::shared(&options.device, backends)?;
         panic_on_gpu_errors(&gpu);
-        Engine::build(gpu, kernels, options.budget)
+        // An error raised while the kernels compile is the error of this call, not a panic.
+        let (built, caught) = gpu.catch_errors(|| Engine::build(gpu.clone(), kernels, options.budget));
+        let failed = match caught.any() {
+            Some(e) => Some(e.clone()),
+            None => gpu.is_lost().then(|| "the GPU device was lost".to_string()),
+        };
+        if let Some(e) = failed {
+            let backend = gpu.adapter_info.backend.into();
+            return Err(Error::new(format!("the kernels did not compile on {} ({}): {e}{}", gpu.adapter_info.name, crate::gpu::backend_names(backend), crate::gpu::dxc_note(backend))));
+        }
+        let engine = built?;
+        crate::steps::process().note(&engine.gpu_line());
+        Ok(engine)
+    }
+
+    // The adapter, backend, driver, memory, budget, and layer format in one line, for the GPU log.
+    #[cfg(not(target_family = "wasm"))]
+    fn gpu_line(&self) -> String {
+        let info = &self.gpu.adapter_info;
+        let memory = self.gpu.adapter_memory();
+        gpu_line(info, &memory, &self.budget, self.gpu.layer_format)
     }
 
     fn build(shared: std::sync::Arc<Gpu>, kernels: Kernels, setting: BudgetSetting) -> Result<Engine, Error> {
@@ -2221,7 +2241,25 @@ fn read_from(output_of: &[(wgpu::Texture, wgpu::Texture)], t: &wgpu::Texture) ->
     output_of.iter().find(|(d, _)| d == t).map_or_else(|| t.clone(), |(_, out)| out.clone())
 }
 
+// The line of the GPU log for an engine (Engine::gpu_line).
+#[cfg(not(target_family = "wasm"))]
+fn gpu_line(info: &wgpu::AdapterInfo, memory: &budget::AdapterMemory, budget: &Budget, format: wgpu::TextureFormat) -> String {
+    let mib = |b: u64| format!("{} MiB", b / (1 << 20));
+    format!(
+        "engine on {} ({:?}), backend {}, driver {}, adapter memory {} ({}), memory budget {} ({}), layers {format:?}",
+        info.name,
+        info.device_type,
+        crate::gpu::backend_names(info.backend.into()),
+        crate::steps::driver_of(info),
+        memory.dedicated.map_or("unknown".into(), mib),
+        memory.source,
+        mib(budget.bytes),
+        budget.source
+    )
+}
+
 // Sets the device's handler of errors no scope caught to one that panics, as the native hosts expect.
 fn panic_on_gpu_errors(gpu: &Gpu) {
-    gpu.device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| panic!("wgpu: {e}")));
+    let note = crate::gpu::fault_note(gpu.adapter_info.backend.into());
+    gpu.device.on_uncaptured_error(std::sync::Arc::new(move |e: wgpu::Error| panic!("wgpu: {e}{note}")));
 }

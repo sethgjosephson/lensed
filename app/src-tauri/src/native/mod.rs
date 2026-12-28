@@ -119,13 +119,18 @@ pub(crate) fn with_renderer<T>(renderer: &Mutex<Renderer>, f: impl FnOnce(&mut R
     let mut r = renderer.lock().unwrap_or_else(|p| p.into_inner());
     let out = catch_unwind(AssertUnwindSafe(|| f(&mut r)));
     crate::report::note_engine(r.info());
+    // The GPU log's lines of this process (lensed_session::steps) go to lensed.log too.
+    for line in lensed_session::steps::process().take_lines() {
+        log::info!("GPU: {line}");
+    }
     // Every renderer call counts as activity for the idle trim.
     LAST_USE_MS.store(now_ms(), Ordering::Relaxed);
     TRIMMED.store(0, Ordering::Relaxed);
     match out {
         Ok(result) => result,
         Err(p) => {
-            r.reset();
+            // The engine's drop can panic too, and the error to report is the first one.
+            let _ = catch_unwind(AssertUnwindSafe(|| r.reset()));
             Err(RenderError::new(format!("the native engine stopped ({}); the next render starts it again", panic_message(p.as_ref()))))
         }
     }

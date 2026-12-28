@@ -97,6 +97,7 @@ The rule covers rig and scene documents, in `core/` and in `engine/lensed-core`.
 | The app (`host/web/app.js`, `host/web/export/exr.js`) | `lensed-app` | Scene files and lens presets (Save, Save As, Save Lens, Save Lens As), the return file of a host link, and the `lensed:rig` attribute of an exported EXR. |
 | The Nuke plugin (`plugins/nuke/lensed_link.py`) | `lensed-nuke` | The link file and the rig file of a lens edited in the app. |
 | The After Effects plugin (`plugins/ae/src/link.rs`) | `lensed-ae` | The link file and the rig file of a lens edited in the app. |
+| The OpenFX plugin (`plugins/ofx/src/lensed_ofx_link.cpp`) | `lensed-ofx` | The link file and the rig file of a lens edited in the app. |
 
 | Reader | Reports warnings |
 |---|---|

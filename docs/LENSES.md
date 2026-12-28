@@ -54,6 +54,7 @@ A file is named `<lens>-<year>.<focal length>mm.json`; a file of a set is `<set>
 - Glass is the Schott catalog name in `core/glass.js` when the patent's nd and vd match one within 0.002 and 1.0, otherwise `{n, v}` as printed.
 - Where a patent gives two indices (for example nD and nG') and no Abbe number, v is derived from them with the two term Cauchy model of `core/glass.js`.
 - Semi diameters are the patent's when it states them.
+- The semi diameters and the stop position of `nikkor-s-1964.50mm.json` are those of the PhotonsToPhotos Optical Bench transcription (Bill Claff) of the same patent example.
 - Other semi diameters are the paraxial marginal ray height at the full aperture plus a weighted chief ray height for the stated field, reduced where a lens edge would have negative thickness, and never smaller than the full aperture marginal ray height.
 - The stop semi diameter gives an entrance pupil diameter of efl / N.
 - Where a patent gives no stop position, the stop sits where its drawing shows the iris, and `meta.notes` says so.

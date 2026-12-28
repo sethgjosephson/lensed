@@ -8,6 +8,7 @@
 // The safety contract of every entry point (valid handles, buffer sizes, NUL terminated strings) is documented once in include/lensed.h.
 #![allow(clippy::missing_safety_doc)]
 
+pub mod link;
 pub mod rigfields;
 
 // The session module under the name hosts written in Rust import it by (plugins/ae).
@@ -15,7 +16,7 @@ pub use lensed_session::session as state;
 
 use lensed_core::scene_lights::SceneLights;
 use lensed_core::Emitter;
-use lensed_session::{layer_mix, registry_layers, LightsError, Session, Space, ViewSettings, BEAUTY, COMPOSITE, VIEW_ROWS};
+use lensed_session::{color, layer_mix, registry_layers, LightsError, Session, Space, ViewSettings, BEAUTY, COMPOSITE, VIEW_ROWS};
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -23,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// Version of the ABI in include/lensed.h; it changes when a declaration changes.
-pub const LENSED_ABI_VERSION: u32 = 13;
+pub const LENSED_ABI_VERSION: u32 = 14;
 
 pub type LensedStatus = i32;
 pub const LENSED_OK: LensedStatus = 0;
@@ -436,6 +437,41 @@ pub unsafe extern "C" fn lensed_engine_info(engine: *const LensedEngine) -> *con
     s.info().as_ptr()
 }
 
+/// Takes the lines of the GPU log that no call has taken yet (lensed_gpu::steps), one per line, NUL terminated, into dst of capacity bytes; out_len receives the length without the NUL.
+/// dst may be null to ask for the length, which takes nothing.
+/// The lines are of the whole process, and lensed_last_error keeps its message.
+#[no_mangle]
+pub unsafe extern "C" fn lensed_gpu_log(dst: *mut c_char, capacity: usize, out_len: *mut usize) -> LensedStatus {
+    catch_unwind(|| {
+        let steps = lensed_session::steps::process();
+        let len = steps.pending_bytes();
+        if !out_len.is_null() {
+            // SAFETY: the caller passes a writable size when out_len is not null.
+            unsafe { *out_len = len };
+        }
+        if dst.is_null() {
+            return LENSED_OK;
+        }
+        if capacity <= len {
+            return LENSED_BUFFER_TOO_SMALL;
+        }
+        let mut text = steps.take_lines().join("\n").into_bytes();
+        // A line another thread noted after the length was read is cut off here and stays in gpu.log.
+        text.truncate(capacity - 1);
+        // SAFETY: dst holds capacity bytes, and the text with its NUL takes at most that.
+        unsafe {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), dst as *mut u8, text.len());
+            *dst.add(text.len()) = 0;
+        }
+        if !out_len.is_null() {
+            // SAFETY: as above.
+            unsafe { *out_len = text.len() };
+        }
+        LENSED_OK
+    })
+    .unwrap_or(LENSED_PANIC)
+}
+
 /// Sets the rig document (docs/ARCHITECTURE.md, Rig schema) as JSON text; it is migrated and normalized.
 #[no_mangle]
 pub unsafe extern "C" fn lensed_scene_set_rig_json(engine: *mut LensedEngine, json: *const c_char) -> LensedStatus {
@@ -495,6 +531,45 @@ pub unsafe extern "C" fn lensed_scene_set_plate(
         // SAFETY: data holds width * height * channels floats, as the header documents.
         let slice = unsafe { std::slice::from_raw_parts(data, n) };
         s.set_plate(width, height, channels, Some(slice), space).map_err(invalid)
+    })
+}
+
+/// Copies the plate the engine holds, converted to `colorspace`: RGB floats, rows top first; LENSED_NOT_FOUND without a plate.
+/// `dst` may be null to ask for the size, else it holds `capacity` floats.
+#[no_mangle]
+pub unsafe extern "C" fn lensed_scene_plate_get(
+    engine: *mut LensedEngine,
+    colorspace: LensedColorspace,
+    out_width: *mut u32,
+    out_height: *mut u32,
+    dst: *mut f32,
+    capacity: usize,
+) -> LensedStatus {
+    with_state(engine, |s| {
+        let space = space_of(colorspace)?;
+        let p = s.plate().ok_or_else(|| Fail(LENSED_NOT_FOUND, "the engine holds no plate".into()))?;
+        // SAFETY: each out pointer is writable when not null.
+        unsafe {
+            if !out_width.is_null() {
+                *out_width = p.width;
+            }
+            if !out_height.is_null() {
+                *out_height = p.height;
+            }
+        }
+        if dst.is_null() {
+            return Ok(());
+        }
+        if capacity < p.data.len() {
+            return Err(Fail(LENSED_BUFFER_TOO_SMALL, format!("the plate needs {} floats, the buffer holds {capacity}", p.data.len())));
+        }
+        // SAFETY: dst holds capacity floats, checked above to fit the plate.
+        let out = unsafe {
+            std::ptr::copy_nonoverlapping(p.data.as_ptr(), dst, p.data.len());
+            std::slice::from_raw_parts_mut(dst, p.data.len())
+        };
+        color::apply(color::conversion(s.working_space().into(), space).as_ref(), out);
+        Ok(())
     })
 }
 
@@ -1224,4 +1299,120 @@ pub unsafe extern "C" fn lensed_layer_get(
         unsafe { std::ptr::copy_nonoverlapping(l.data.as_ptr(), dst, l.data.len()) };
         Ok(())
     })
+}
+
+/// A shot handed to the Lensed app (lensed_link_open).
+pub struct LensedLink {
+    link: link::Link,
+    edits: String,
+}
+
+/// The app answered with Accept.
+pub const LENSED_LINK_ACCEPTED: i32 = 1;
+/// The app answered with Cancel.
+pub const LENSED_LINK_CANCELLED: i32 = 2;
+/// The app closed without an answer.
+pub const LENSED_LINK_APP_CLOSED: i32 = 3;
+/// The user stopped the wait.
+pub const LENSED_LINK_STOPPED: i32 = 4;
+
+// The floats at `p`, none for a null pointer.
+unsafe fn floats<'a>(p: *const f32, n: Option<usize>) -> Result<&'a [f32], Fail> {
+    let n = n.ok_or_else(|| invalid("image size overflows"))?;
+    if p.is_null() || n == 0 {
+        return Ok(&[]);
+    }
+    // SAFETY: the host passes n floats, as the header documents.
+    Ok(unsafe { std::slice::from_raw_parts(p, n) })
+}
+
+/// Hands a frame and its look to the Lensed app by the host link of docs/SCENE.md: writes the link files of `request_json` (docs/PLUGINS.md, Host link), and starts the app on them.
+/// The plate is RGB floats and each of the `depth_layers` layers premultiplied RGBA floats and depth floats in mm, as lensed_scene_set_plate and lensed_scene_set_depth_plate take them; null for none.
+/// The link is null on failure, with a sentence for the user in lensed_last_error.
+#[no_mangle]
+pub unsafe extern "C" fn lensed_link_open(
+    request_json: *const c_char,
+    plate: *const f32,
+    width: u32,
+    height: u32,
+    depth_rgba: *const f32,
+    depth_mm: *const f32,
+    depth_width: u32,
+    depth_height: u32,
+    depth_layers: u32,
+    out_link: *mut *mut LensedLink,
+) -> LensedStatus {
+    guard(|| {
+        if out_link.is_null() {
+            return Err(invalid("out_link is null"));
+        }
+        // SAFETY: out_link is writable, checked above not to be null.
+        unsafe { *out_link = std::ptr::null_mut() };
+        let request: serde_json::Value = serde_json::from_str(utf8(request_json, "request_json")?).map_err(|e| invalid(format!("the request does not read ({e})")))?;
+        let size = |w: u32, h: u32, n: usize| (w as usize).checked_mul(h as usize).and_then(|p| p.checked_mul(n));
+        let layers = depth_layers as usize;
+        // SAFETY: the images hold the sizes given, as the header documents.
+        let images = unsafe {
+            link::Images {
+                plate: floats(plate, size(width, height, 3))?,
+                plate_size: (width as usize, height as usize),
+                depth_rgba: floats(depth_rgba, layers.checked_mul(4).and_then(|n| size(depth_width, depth_height, n)))?,
+                depth_mm: floats(depth_mm, size(depth_width, depth_height, layers))?,
+                depth_size: (depth_width as usize, depth_height as usize),
+            }
+        };
+        let link = link::Link::open(&request, &images)?;
+        // SAFETY: as above.
+        unsafe { *out_link = Box::into_raw(Box::new(LensedLink { link, edits: String::new() })) };
+        Ok(())
+    })
+}
+
+/// Waits for the app's answer in a small modal window over `owner_window` (an HWND, or null), handling the calling thread's messages; out_answer receives a LENSED_LINK_ value.
+#[no_mangle]
+pub unsafe extern "C" fn lensed_link_wait(link: *mut LensedLink, owner_window: *mut std::ffi::c_void, out_answer: *mut i32) -> LensedStatus {
+    guard(|| {
+        if link.is_null() || out_answer.is_null() {
+            return Err(invalid("link or out_answer is null"));
+        }
+        // SAFETY: the host passes a handle from lensed_link_open that is not closed, and a writable out_answer.
+        let (l, out) = unsafe { (&mut *link, &mut *out_answer) };
+        *out = match l.link.wait(owner_window) {
+            link::Wait::Answered if l.link.accepted() => LENSED_LINK_ACCEPTED,
+            link::Wait::Answered => LENSED_LINK_CANCELLED,
+            link::Wait::AppClosed => LENSED_LINK_APP_CLOSED,
+            link::Wait::Stopped => LENSED_LINK_STOPPED,
+        };
+        Ok(())
+    })
+}
+
+/// Writes what an accepted answer sets on the host, one line per setting, "<name>\t<JSON value>" (docs/PLUGINS.md, Host link), and the rig file of an edited lens; "" for any other answer.
+/// `dst` may be null to ask for the length.
+#[no_mangle]
+pub unsafe extern "C" fn lensed_link_edits(link: *mut LensedLink, dst: *mut c_char, capacity: usize, out_len: *mut usize) -> LensedStatus {
+    guard(|| {
+        if link.is_null() {
+            return Err(invalid("link is null"));
+        }
+        // SAFETY: the host passes a handle from lensed_link_open that is not closed.
+        let l = unsafe { &mut *link };
+        if l.edits.is_empty() {
+            l.edits = l.link.edits()?.iter().map(|(name, v)| format!("{name}\t{v}")).collect::<Vec<_>>().join("\n");
+        }
+        write_text(&l.edits, dst, capacity, out_len)
+    })
+}
+
+/// Ends a link; its files stay, and null is ignored.
+#[no_mangle]
+pub unsafe extern "C" fn lensed_link_close(link: *mut LensedLink) {
+    if link.is_null() {
+        return;
+    }
+    guard(|| {
+        // SAFETY: the handle came from lensed_link_open and is closed once.
+        drop(unsafe { Box::from_raw(link) });
+        Ok(())
+    });
 }

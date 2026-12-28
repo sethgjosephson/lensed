@@ -213,10 +213,23 @@ int choiceIndexOf(const RigField &f, const std::string &value) {
     return -1;
 }
 
-// Defines the parameter of a rig field, its default the JSON value `def` in the rig's unit; `parent` names its group, its section's by default.
-void defineField(OfxParamSetHandle set, const RigField &f, const std::string &def, const char *parent = nullptr) {
+// The part of kContaminationParts a contamination field's rig path belongs to: its element's, else the first.
+int contaminationPart(const char *path) {
+    const std::string prefix = "contamination.";
+    const std::string p = path;
+    if (p.compare(0, prefix.size(), prefix) != 0) return 0;
+    const size_t dot = p.find('.', prefix.size());
+    if (dot == std::string::npos) return 0;
+    const std::string element = p.substr(prefix.size(), dot - prefix.size());
+    for (int i = 1; i < kContaminationPartCount; i++)
+        if (element == kContaminationParts[i].element) return i;
+    return 0;
+}
+
+// Defines the parameter of a rig field, its default the JSON value `def` in the rig's unit; `parent` names its group.
+void defineField(OfxParamSetHandle set, const RigField &f, const std::string &def, const char *parent) {
     const char *type = f.kind == 'f' ? kOfxParamTypeDouble : f.kind == 'i' ? kOfxParamTypeInteger : f.kind == 'b' ? kOfxParamTypeBoolean : f.kind == 'c' ? kOfxParamTypeChoice : f.kind == 'r' ? kOfxParamTypeRGB : kOfxParamTypeDouble3D;
-    OfxPropertySetHandle p = defineParam(set, type, f.name, f.label, f.hint, parent ? parent : kRigSections[f.section].name);
+    OfxPropertySetHandle p = defineParam(set, type, f.name, f.label, f.hint, parent);
     if (!p) return;
     gProp->propSetInt(p, kOfxParamPropAnimates, 0, 0);
     double v = 0.0;
@@ -410,9 +423,11 @@ OfxStatus describeInContext(OfxImageEffectHandle effect, OfxPropertySetHandle in
     gProp->propSetInt(p, kOfxParamPropDefault, 0, lensDefault);
     gProp->propSetInt(p, kOfxParamPropAnimates, 0, 0);
     defineParam(set, kOfxParamTypePushButton, kParamResetToLens, "Reset to lens",
-                "Sets every setting of the Sources, Lens, Flare, Contamination, and Sensor groups back to the lens's own.");
+                "Sets every setting of the DoF, Source settings, Barrel and hood, Flare, Contamination, and Sensor groups back to the lens's own.");
+    defineParam(set, kOfxParamTypePushButton, kParamOpenApp, "Open in Lensed",
+                "Opens this shot in the Lensed app; Accept there applies the lens and look to this node.");
 
-    // Groups the panel opens on (the lens, the sources, the output, and the layers) start open, every other group closed.
+    // Lensed and DoF start open with their groups, but Layers and Depth of field; every other group starts closed, as in the After Effects plugin (setup of plugins/ae/src/params.rs).
     group(kTabLensed, "Lensed", "Sets the lens, the look, the sources, and the layers.", nullptr, 1);
     group(kSectionLens, "Lens", "Sets the rig file and the section rows of the lens.", kTabLensed, 1);
 
@@ -452,26 +467,17 @@ OfxStatus describeInContext(OfxImageEffectHandle effect, OfxPropertySetHandle in
     gProp->propSetInt(p, kOfxParamPropEvaluateOnChange, 0, 0);
     gProp->propSetInt(p, kOfxParamPropPersistant, 0, 0);
 
-    // The focus: from the rig, from a distance or a depth that animate, or from the depth under a point of the viewer.
-    group(kSectionFocus, "Focus", "Sets where the focus distance comes from at each frame.", kTabLensed, 1);
-    p = defineParam(set, kOfxParamTypeChoice, kParamFocusFrom, "Focus from",
-                    "Sets the focus source. Rig: Focus distance (mm) of the rig. Distance: Focus (mm). Depth: Focus depth (mm). Point: the depth under Focus point.", kSectionFocus);
-    for (int i = 0; i < kFocusFromCount; i++) gProp->propSetString(p, kOfxParamPropChoiceOption, i, kFocusFromLabels[i]);
-    gProp->propSetInt(p, kOfxParamPropDefault, 0, kFocusRig);
-    gProp->propSetInt(p, kOfxParamPropAnimates, 0, 0);
-    p = defineParam(set, kOfxParamTypeDouble, kParamFocusDistance, "Focus (mm)", "Sets the focus distance from the first surface vertex while Focus from is Distance.", kSectionFocus);
-    doubleRange(p, 3000.0, 1e-6, kFocusInfinityMm, 100.0, 100000.0);
-    p = defineParam(set, kOfxParamTypeDouble, kParamFocusDepth, "Focus depth (mm)", "Focuses on this depth from the plate camera center while Focus from is Depth.", kSectionFocus);
-    doubleRange(p, 3000.0, 1e-6, kFocusInfinityMm, 100.0, 100000.0);
-    p = defineParam(set, kOfxParamTypeDouble2D, kParamFocusPoint, "Focus point", "Sets Focus distance (mm) to the depth under the point; drag it in the Viewer.", kSectionFocus);
-    gProp->propSetString(p, kOfxParamPropDoubleType, 0, kOfxParamDoubleTypeXYAbsolute);
-    gProp->propSetString(p, kOfxParamPropDefaultCoordinateSystem, 0, kOfxParamCoordinatesNormalised);
-    gProp->propSetDouble(p, kOfxParamPropDefault, 0, kFocusPointDefault[0]);
-    gProp->propSetDouble(p, kOfxParamPropDefault, 1, kFocusPointDefault[1]);
-
-    group(kSectionLook, "Look", "Sets the exposure and the output.", kTabLensed, 1);
+    group(kSectionLook, "Look", "Sets the exposure, the flare tint, and the output.", kTabLensed, 1);
     p = defineParam(set, kOfxParamTypeDouble, kParamExposure, "Exposure", "Sets the exposure of the lens light in stops; the plate keeps its level.", kSectionLook);
     doubleRange(p, 0.0, -20.0, 20.0, -5.0, 5.0);
+
+    p = defineParam(set, kOfxParamTypeBoolean, kParamFlareTint, "Flare tint",
+                    "Multiplies the ghosts, barrel, starburst, glare, contamination, and edge scatter by Flare tint color (render.flareTint).", kSectionLook);
+    gProp->propSetInt(p, kOfxParamPropDefault, 0, 0);
+    p = defineParam(set, kOfxParamTypeRGB, kParamFlareTintColor, "Flare tint color", "Sets the color the flare is multiplied by while Flare tint is on (render.flareTint.color).", kSectionLook);
+    gProp->propSetDouble(p, kOfxParamPropDefault, 0, 1.0);
+    gProp->propSetDouble(p, kOfxParamPropDefault, 1, 1.0);
+    gProp->propSetDouble(p, kOfxParamPropDefault, 2, 1.0);
 
     p = defineParam(set, kOfxParamTypeChoice, kParamOutput, "Output",
                     "Sets the output. Composite: layers over the plate. Beauty: lens light without the plate. A layer: that layer alone at its gain and exposure.", kSectionLook);
@@ -537,6 +543,7 @@ OfxStatus describeInContext(OfxImageEffectHandle effect, OfxPropertySetHandle in
         q = defineParam(set, kOfxParamTypeDouble2D, name.c_str(), label("Position", " position").c_str(), "Sets the center of the source in canonical coordinates (pixels from the bottom left).", parent);
         gProp->propSetString(q, kOfxParamPropDoubleType, 0, kOfxParamDoubleTypeXYAbsolute);
         if (slot == 0) {
+            requestHostHandle(q);
             // The manual source starts at the first look's place, a fraction of the frame from its bottom left.
             gProp->propSetString(q, kOfxParamPropDefaultCoordinateSystem, 0, kOfxParamCoordinatesNormalised);
             gProp->propSetDouble(q, kOfxParamPropDefault, 0, kFirstLookManualFrame[0]);
@@ -561,7 +568,7 @@ OfxStatus describeInContext(OfxImageEffectHandle effect, OfxPropertySetHandle in
     lightSlot(0, kSectionSources);
 
     // The Layers rows in the order of the Nuke node's Layers section: the plate, lens blur, then the registry layers; a layer the node has no row for comes last.
-    group(kParamLayers, "Layers", "Switches each effect in the rig and sets its gain in the composite.", kTabLensed, 1);
+    group(kParamLayers, "Layers", "Switches each effect in the rig and sets its gain in the composite.", kTabLensed, 0);
     std::vector<std::string> rows = {"plate", "lensBlur"};
     for (const std::string &name : gLayers) {
         if (name != "plate" && name != "response") rows.push_back(name);
@@ -606,19 +613,78 @@ OfxStatus describeInContext(OfxImageEffectHandle effect, OfxPropertySetHandle in
     gProp->propSetInt(p, kOfxParamPropAnimates, 0, 0);
     gProp->propSetInt(p, kOfxParamPropEvaluateOnChange, 0, 0);
 
-    // Defines the rig field parameters of the sections of a tab, each under its section's group.
+    // Defines the rig field parameters of a section that `takes` accepts, under the group `parent`.
+    auto fieldsOf = [&](int section, const char *parent, auto takes) {
+        for (int i = 0; i < kRigFieldCount; i++) {
+            if (kRigFields[i].section == section && takes(kRigFields[i])) defineField(set, kRigFields[i], defaults[(size_t)gFieldQuery[(size_t)i]], parent);
+        }
+    };
+    // The index in kRigSections of the section with a group name, or -1.
+    auto sectionIndex = [&](const char *name) {
+        for (int s = 0; s < kRigSectionCount; s++)
+            if (std::strcmp(kRigSections[s].name, name) == 0) return s;
+        return -1;
+    };
+    const int focusSection = sectionIndex(kSectionFlareFocus);
+    const int dofSection = sectionIndex(kSectionDepthOfField);
+
+    // The DoF tab of the Nuke node: the stage's switch, the focus, how the depth clips are read, then the depth of field settings.
+    group(kTabDof, "DoF", "Sets the depth of field, the focus, and how the depth clips are read.", nullptr, 1);
+    fieldsOf(dofSection, kTabDof, [](const RigField &f) { return std::strcmp(f.path, kDofEnabledPath) == 0; });
+
+    // The focus: from the rig, from a distance or a depth that animate, or from the depth under a point of the viewer.
+    group(kSectionFocus, "Focus", "Sets where the focus distance comes from at each frame.", kTabDof, 1);
+    p = defineParam(set, kOfxParamTypeChoice, kParamFocusFrom, "Focus from",
+                    "Sets the focus source. Rig: Focus distance (mm) of the rig. Distance: Focus (mm). Depth: Focus depth (mm). Point: the depth under Focus point.", kSectionFocus);
+    for (int i = 0; i < kFocusFromCount; i++) gProp->propSetString(p, kOfxParamPropChoiceOption, i, kFocusFromLabels[i]);
+    gProp->propSetInt(p, kOfxParamPropDefault, 0, kFocusRig);
+    gProp->propSetInt(p, kOfxParamPropAnimates, 0, 0);
+    fieldsOf(focusSection, kSectionFocus, [](const RigField &) { return true; });
+    p = defineParam(set, kOfxParamTypeDouble, kParamFocusDistance, "Focus (mm)", "Sets the focus distance from the first surface vertex while Focus from is Distance.", kSectionFocus);
+    doubleRange(p, 3000.0, 1e-6, kFocusInfinityMm, 100.0, 100000.0);
+    p = defineParam(set, kOfxParamTypeDouble, kParamFocusDepth, "Focus depth (mm)", "Focuses on this depth from the plate camera center while Focus from is Depth.", kSectionFocus);
+    doubleRange(p, 3000.0, 1e-6, kFocusInfinityMm, 100.0, 100000.0);
+    p = defineParam(set, kOfxParamTypeDouble2D, kParamFocusPoint, "Focus point", "Sets Focus distance (mm) to the depth under the point; drag it in the Viewer.", kSectionFocus);
+    gProp->propSetString(p, kOfxParamPropDoubleType, 0, kOfxParamDoubleTypeXYAbsolute);
+    gProp->propSetString(p, kOfxParamPropDefaultCoordinateSystem, 0, kOfxParamCoordinatesNormalised);
+    gProp->propSetDouble(p, kOfxParamPropDefault, 0, kFocusPointDefault[0]);
+    gProp->propSetDouble(p, kOfxParamPropDefault, 1, kFocusPointDefault[1]);
+    requestHostHandle(p);
+
+    group(kSectionDepth, "Depth", "Sets how the FG, MG, and BG depth clips are read for the depth of field.", kTabDof, 1);
+    p = defineParam(set, kOfxParamTypeChoice, kParamDepthUnit, "Depth unit", "Sets the unit of the depth clips.", kSectionDepth);
+    for (int i = 0; i < kDepthUnitCount; i++) gProp->propSetString(p, kOfxParamPropChoiceOption, i, kDepthUnitLabels[i]);
+    gProp->propSetInt(p, kOfxParamPropDefault, 0, 2);
+    gProp->propSetInt(p, kOfxParamPropAnimates, 0, 0);
+    p = defineParam(set, kOfxParamTypeBoolean, kParamDepthInverse, "Inverse depth", "Reads the depth clips as 1 / depth.", kSectionDepth);
+    gProp->propSetInt(p, kOfxParamPropDefault, 0, 0);
+    gProp->propSetInt(p, kOfxParamPropAnimates, 0, 0);
+
+    group(kSectionDepthOfField, "Depth of field", "Sets the depth of field fields of the rig.", kTabDof, 0);
+    fieldsOf(dofSection, kSectionDepthOfField, [](const RigField &f) { return std::strcmp(f.path, kDofEnabledPath) != 0; });
+
+    // Defines the rig field parameters of the sections of a tab, each under its section's group; the Focus and Depth of field sections are in DoF.
+    // A section named as its tab is labeled "<section> settings", and the contamination section is a group per part.
     auto rigSections = [&](const char *tab, const char *tabName) {
         for (int s = 0; s < kRigSectionCount; s++) {
-            if (std::strcmp(kRigSections[s].tab, tab) != 0) continue;
-            std::string hint = "Sets the " + lowerFirst(kRigSections[s].label) + " fields of the rig.";
-            group(kRigSections[s].name, kRigSections[s].label, hint.c_str(), tabName, 0);
-            for (int i = 0; i < kRigFieldCount; i++) {
-                if (kRigFields[i].section == s) defineField(set, kRigFields[i], defaults[(size_t)gFieldQuery[(size_t)i]]);
+            const RigSection &section = kRigSections[s];
+            if (std::strcmp(section.tab, tab) != 0 || s == focusSection || s == dofSection) continue;
+            if (std::strcmp(tab, "Contamination") == 0) {
+                for (int part = 0; part < kContaminationPartCount; part++) {
+                    const std::string hint = "Sets the " + lowerFirst(kContaminationParts[part].label) + " fields of the rig.";
+                    group(kContaminationParts[part].name, kContaminationParts[part].label, hint.c_str(), tabName, 0);
+                    fieldsOf(s, kContaminationParts[part].name, [&](const RigField &f) { return contaminationPart(f.path) == part; });
+                }
+                continue;
             }
+            const std::string label = std::strcmp(section.label, section.tab) == 0 ? std::string(section.label) + " settings" : section.label;
+            const std::string hint = "Sets the " + lowerFirst(section.label) + " fields of the rig.";
+            group(section.name, label.c_str(), hint.c_str(), tabName, 0);
+            fieldsOf(s, section.name, [](const RigField &) { return true; });
         }
     };
 
-    group(kTabSources, "Sources", "Sets the input, the 3D scene, tracking, and detection.", nullptr, 0);
+    group(kTabSources, "Source settings", "Sets the input, the 3D scene, tracking, and detection.", nullptr, 0);
     group(kSectionInput, "Input", "Sets what the source clip is.", kTabSources, 0);
     p = defineParam(set, kOfxParamTypeChoice, kParamPlateSqueeze, "Plate",
                     "Sets how an anamorphic lens reads the plate. Auto: squeezed above pixel aspect 1.01. Spherical or desqueezed: a desqueezed picture. Squeezed anamorphic: the camera original.", kSectionInput);
@@ -629,15 +695,6 @@ OfxStatus describeInContext(OfxImageEffectHandle effect, OfxPropertySetHandle in
     p = defineParam(set, kOfxParamTypeChoice, kParamColorspace, "Colorspace",
                     "Sets the color space of the source clip and the output; sRGB and Rec. 709 (BT.1886) are decoded to linear Rec. 709 and encoded back.", kSectionInput);
     for (int i = 0; i < kColorspaceCount; i++) gProp->propSetString(p, kOfxParamPropChoiceOption, i, kColorspaceLabels[i]);
-    gProp->propSetInt(p, kOfxParamPropDefault, 0, 0);
-    gProp->propSetInt(p, kOfxParamPropAnimates, 0, 0);
-
-    group(kSectionDepth, "Depth layers", "Sets how the FG, MG, and BG depth clips are read for the depth of field.", kTabSources, 0);
-    p = defineParam(set, kOfxParamTypeChoice, kParamDepthUnit, "Depth unit", "Sets the unit of the depth clips.", kSectionDepth);
-    for (int i = 0; i < kDepthUnitCount; i++) gProp->propSetString(p, kOfxParamPropChoiceOption, i, kDepthUnitLabels[i]);
-    gProp->propSetInt(p, kOfxParamPropDefault, 0, 2);
-    gProp->propSetInt(p, kOfxParamPropAnimates, 0, 0);
-    p = defineParam(set, kOfxParamTypeBoolean, kParamDepthInverse, "Inverse depth", "Reads the depth clips as 1 / depth.", kSectionDepth);
     gProp->propSetInt(p, kOfxParamPropDefault, 0, 0);
     gProp->propSetInt(p, kOfxParamPropAnimates, 0, 0);
 
@@ -712,15 +769,7 @@ OfxStatus describeInContext(OfxImageEffectHandle effect, OfxPropertySetHandle in
     gProp->propSetInt(p, kOfxParamPropAnimates, 0, 0);
     rigSections("Barrel and hood", kTabLens);
 
-    group(kTabFlare, "Flare", "Sets the flare tint, the iris, the ghosts, the starburst, the glare, the lens blur, the focus, and the depth of field.", nullptr, 0);
-    p = defineParam(set, kOfxParamTypeBoolean, kParamFlareTint, "Flare tint",
-                    "Multiplies the ghosts, barrel, starburst, glare, contamination, and edge scatter by Flare tint color (render.flareTint).", kTabFlare);
-    gProp->propSetInt(p, kOfxParamPropDefault, 0, 0);
-    p = defineParam(set, kOfxParamTypeRGB, kParamFlareTintColor, "Flare tint color", "Sets the color the flare is multiplied by while Flare tint is on (render.flareTint.color).", kTabFlare);
-    gProp->propSetDouble(p, kOfxParamPropDefault, 0, 1.0);
-    gProp->propSetDouble(p, kOfxParamPropDefault, 1, 1.0);
-    gProp->propSetDouble(p, kOfxParamPropDefault, 2, 1.0);
-
+    group(kTabFlare, "Flare", "Sets the iris, the ghosts, the starburst, the glare, the lens blur, and the render.", nullptr, 0);
     rigSections("Flare", kTabFlare);
 
     group(kTabContamination, "Contamination", "Sets the dust, scratches, smudge, haze, and drops of the front and rear elements.", nullptr, 0);
@@ -769,6 +818,10 @@ OfxStatus describeInContext(OfxImageEffectHandle effect, OfxPropertySetHandle in
     gProp->propSetInt(p, kOfxParamPropSecret, 0, 1);
     for (int slot = 1; slot < kMaxLights; slot++) lightSlot(slot, kParamMoreLights);
 
+    // The Focus section's group, whose field DoF > Focus holds: hidden and empty, defined for a saved script that names it.
+    p = group(kSectionFlareFocus, "Focus", "Holds no parameter.", nullptr, 0);
+    gProp->propSetInt(p, kOfxParamPropSecret, 0, 1);
+
     p = defineParam(set, kOfxParamTypeString, kParamLensRef, "Lens reference",
                     "Holds the lens reference of the rig file, which a render resolves when Rig file is not on this machine.");
     gProp->propSetInt(p, kOfxParamPropSecret, 0, 1);
@@ -802,17 +855,6 @@ OfxStatus clipPreferences(OfxPropertySetHandle outArgs) {
     gProp->propSetInt(outArgs, kOfxImageEffectFrameVarying, 0, 1);
     return kOfxStatOK;
 }
-
-// Sets parameters from the plugin itself: the instance changed actions those sets raise are ignored while it is in scope.
-struct Syncing {
-    Instance &inst;
-    explicit Syncing(Instance &i) : inst(i) {
-        inst.syncing++;
-    }
-    ~Syncing() {
-        inst.syncing--;
-    }
-};
 
 // Sets every rig field parameter, the Lens choice, the two preset choices, and the read only Squeeze to the rig the instance renders with: the rig file under the rig overrides, as the Nuke node's tabs follow them.
 void syncRig(OfxImageEffectHandle effect, Instance &inst) {
@@ -1212,6 +1254,10 @@ OfxStatus instanceChanged(OfxImageEffectHandle effect, OfxPropertySetHandle inAr
             }
         }
         syncRig(effect, *inst);
+        return kOfxStatOK;
+    }
+    if (std::strcmp(name, kParamOpenApp) == 0) {
+        if (user) openInApp(effect, inst, inArgs);
         return kOfxStatOK;
     }
     if (std::strcmp(name, kParamResetToLens) == 0) {

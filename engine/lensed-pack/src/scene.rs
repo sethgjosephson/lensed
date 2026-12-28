@@ -726,6 +726,9 @@ pub struct DustScreen {
     // The specular share of the screen (Shares::specular in stages/contamination.rs), by which the engine scales the radiance cap of every mesh.
     #[serde(default = "unit_scale", skip_serializing_if = "is_unit_scale")]
     pub specular: f64,
+    // Per wavelength of the scene, the screen's specular share there over `specular` (Fractions::spectral in stages/contamination.rs), by which the engine scales the light and the radiance cap of every mesh of that wavelength; empty where it is 1 at every wavelength.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spectral: Vec<f64>,
 }
 
 // A one channel r32float image.

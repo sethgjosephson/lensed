@@ -11,7 +11,7 @@
     "nominalEflMm": 50,
     "nominalFNumber": 1.4,
     "format": "35 mm full frame (36 x 24 mm)",
-    "notes": "Example 1 (f = 1, F:1.4, field 23 degrees half angle, S = 0.75f) scaled by 50; this patent is the one cited for the Nikkor-S Auto 50mm f/1.4. The patent puts the iris between the third and fourth elements without a position, so the stop sits at the midpoint of d5.",
+    "notes": "Example 1 (f = 1, F:1.4, field 23 degrees half angle, S = 0.75f) scaled by 50; this patent is the one cited for the Nikkor-S Auto 50mm f/1.4. The patent states no semi diameters and puts the iris between the third and fourth elements without a position. The semi diameters of the glass surfaces and the stop position are those of the PhotonsToPhotos Optical Bench transcription (Bill Claff) of the same example. The stop semi diameter gives the f/1.4 entrance pupil.",
     "tags": {
       "brand": "Nikon",
       "kind": "prime",
@@ -60,7 +60,7 @@
           "n": 1.66446,
           "v": 35.9
         },
-        "semiDiameter": 23.35,
+        "semiDiameter": 19.24,
         "coating": {
           "type": "preset",
           "name": "single-mgf2"
@@ -71,7 +71,7 @@
         "radius": 125.265,
         "thickness": 0.095,
         "glass": "air",
-        "semiDiameter": 23.35,
+        "semiDiameter": 19.24,
         "coating": {
           "type": "preset",
           "name": "single-mgf2"
@@ -85,7 +85,7 @@
           "n": 1.6935,
           "v": 53.4
         },
-        "semiDiameter": 19.87,
+        "semiDiameter": 17.26,
         "coating": {
           "type": "preset",
           "name": "single-mgf2"
@@ -96,7 +96,7 @@
         "radius": 620.205,
         "thickness": 1.645,
         "glass": "SF2",
-        "semiDiameter": 19.87,
+        "semiDiameter": 17.26,
         "coating": {
           "type": "none"
         }
@@ -104,9 +104,9 @@
       {
         "type": "sphere",
         "radius": 16.2,
-        "thickness": 8.14,
+        "thickness": 7.82,
         "glass": "air",
-        "semiDiameter": 15.71,
+        "semiDiameter": 11.97,
         "coating": {
           "type": "preset",
           "name": "single-mgf2"
@@ -115,9 +115,9 @@
       {
         "type": "stop",
         "radius": 0,
-        "thickness": 8.14,
+        "thickness": 8.46,
         "glass": "air",
-        "semiDiameter": 12.066,
+        "semiDiameter": 12.1,
         "coating": {
           "type": "none"
         }
@@ -127,7 +127,7 @@
         "radius": -14.46,
         "thickness": 2.035,
         "glass": "N-SF15",
-        "semiDiameter": 14.03,
+        "semiDiameter": 11.475,
         "coating": {
           "type": "preset",
           "name": "single-mgf2"
@@ -138,7 +138,7 @@
         "radius": -193.8,
         "thickness": 8.235,
         "glass": "N-LAK8",
-        "semiDiameter": 14.03,
+        "semiDiameter": 15.36,
         "coating": {
           "type": "none"
         }
@@ -148,7 +148,7 @@
         "radius": -22.675,
         "thickness": 0.195,
         "glass": "air",
-        "semiDiameter": 18.32,
+        "semiDiameter": 15.36,
         "coating": {
           "type": "preset",
           "name": "single-mgf2"
@@ -162,7 +162,7 @@
           "n": 1.6779,
           "v": 55.5
         },
-        "semiDiameter": 16.66,
+        "semiDiameter": 16.375,
         "coating": {
           "type": "preset",
           "name": "single-mgf2"
@@ -173,7 +173,7 @@
         "radius": -31.785,
         "thickness": 0.095,
         "glass": "air",
-        "semiDiameter": 16.66,
+        "semiDiameter": 16.375,
         "coating": {
           "type": "preset",
           "name": "single-mgf2"
@@ -184,7 +184,7 @@
         "radius": 77.52,
         "thickness": 3.1,
         "glass": "N-LAK8",
-        "semiDiameter": 18.81,
+        "semiDiameter": 17.26,
         "coating": {
           "type": "preset",
           "name": "single-mgf2"
@@ -195,7 +195,7 @@
         "radius": -843.87,
         "thickness": 0,
         "glass": "air",
-        "semiDiameter": 18.81,
+        "semiDiameter": 17.26,
         "coating": {
           "type": "preset",
           "name": "single-mgf2"

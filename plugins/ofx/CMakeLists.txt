@@ -42,7 +42,7 @@ else()
   set(LENSED_WARNINGS -Wall -Wextra)
 endif()
 
-add_library(lensed_ofx MODULE src/lensed_ofx.cpp src/lensed_ofx_params.cpp src/lensed_ofx_render.cpp src/lensed_ofx_overlay.cpp)
+add_library(lensed_ofx MODULE src/lensed_ofx.cpp src/lensed_ofx_params.cpp src/lensed_ofx_render.cpp src/lensed_ofx_overlay.cpp src/lensed_ofx_link.cpp)
 target_include_directories(lensed_ofx PRIVATE "${OFX_INCLUDE}" "${LENSED_INCLUDE}")
 target_link_libraries(lensed_ofx PRIVATE "${LENSED_FFI_LIB}" ${LENSED_SYSTEM_LIBS})
 target_compile_options(lensed_ofx PRIVATE ${LENSED_WARNINGS})

@@ -522,7 +522,7 @@ Depth of field:
 - Choosing a rung removes the overrides of the sample knobs; choosing custom sets them to the values the knobs show.
 - A sample knob edited while Quality names a rung sets Quality to custom and the other sample knobs to the rung's values, as overrides.
 - A Depth of field knob edited on a rig file without a `depthOfField` section also sets the quality shown as an override; a section that names no quality renders as custom with the values of high.
-- The OpenFX plugin shows the Focus and Depth of field fields on its Flare page.
+- The OpenFX plugin shows the Focus and Depth of field fields in its DoF group (`docs/PLUGINS.md`, OpenFX plugin, Parameters).
 
 ## Contamination tab
 

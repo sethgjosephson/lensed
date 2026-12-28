@@ -23,6 +23,7 @@ The library holds the native engine (`engine/lensed-gpu`) and packs the scene wi
 | `lensed_version()`, `lensed_abi_version()` | Return the version string and `LENSED_ABI_VERSION` of the library. |
 | `lensed_abi_check(options, emitter, layer_gain, view)` | Returns `LENSED_OK` when the struct sizes the caller was compiled with match the library. |
 | `lensed_last_error()` | Returns the message of the last failed call on this thread, "" after a success. |
+| `lensed_gpu_log(dst, capacity, out_len)` | Takes the GPU log lines of the process that no call has taken yet, one per line (`engine/lensed-gpu/README.md`, GPU log). |
 | `lensed_registry_layer_count()`, `lensed_registry_layer_name(i)` | List the registry layers in layered EXR order, the per ghost layers excepted. |
 | `lensed_registry_layer_mix(i)` | Returns how the composite takes layer `i`: `light`, `difference`, `plate`, `mask`, or `none`. |
 | `lensed_view_row_count()`, `lensed_view_row_name(i)` | List the view rows: the layer switches of the app's quick panel and the section switches of a host panel. |
@@ -72,8 +73,13 @@ The library holds the native engine (`engine/lensed-gpu`) and packs the scene wi
 | `lensed_layer_names(engine, dst, capacity, out_len)` | Returns the names of the layers of the last render, one per line. |
 | `lensed_layer_get(engine, name, out_width, out_height, out_channels, dst, capacity)` | Returns one layer as RGB floats, rows top first; null `dst` asks for the size. |
 | `lensed_layers_release(engine)` | Drops the layers of the last render. |
+| `lensed_scene_plate_get(engine, colorspace, out_width, out_height, dst, capacity)` | Returns the plate the engine holds as RGB floats in a colorspace, rows top first; null `dst` asks for the size. |
+| `lensed_link_open(request_json, plate, width, height, depth_rgba, depth_mm, depth_width, depth_height, depth_layers, out_link)` | Writes the link files of a frame and starts the Lensed app on them (Host link). |
+| `lensed_link_wait(link, owner_window, out_answer)` | Waits for the app's answer in a modal window with Stop waiting. |
+| `lensed_link_edits(link, dst, capacity, out_len)` | Returns what an accepted answer sets, one `<name>\t<JSON value>` per line, and writes the rig file of an edited lens. |
+| `lensed_link_close(link)` | Ends a link and keeps its files. |
 
-`LENSED_ABI_VERSION` is 13.
+`LENSED_ABI_VERSION` is 14.
 
 | Status | Value |
 |---|---|
@@ -339,6 +345,35 @@ Medians over 11 frames on an Apple M5 Max (Metal) at 1920 by 1080 with `lenses/d
 
 Locks, in the order a thread takes them: the host's lock of an instance, the engine's session lock (`LensedEngine`), the pool's state, an engine slot's lock. The pool's state is held only to pick or return a slot and to drop the engines of free slots, never during a render or a wait for a slot.
 
+### Host link
+
+`engine/lensed-ffi/src/link.rs` is the plugins' side of the host link of `docs/SCENE.md`, which the OpenFX plugin calls through the C ABI and the After Effects plugin as a Rust module. It opens the app on Windows; on another system `lensed_link_open` fails with a message that says so.
+
+| Request field | Holds |
+|---|---|
+| `host`, `writer` | the host's name in the link block, and the `meta.writtenBy` host of the files (`docs/ARCHITECTURE.md`) |
+| `effect` | the start of the files' names, one per effect |
+| `folder` | the folder of the link files; empty for a folder in the temp folder named by `writer` |
+| `rigFolder` | the folder of the rig files; empty for `edited` in the user folder (`docs/PACKS.md`) |
+| `script`, `frame` | the host's project path and the frame number |
+| `rig`, `overrides`, `patch`, `viewRows` | the rig inputs of the frame, as JSON texts (`merged_rig` of `lensed-session`) |
+| `sources` | the index of the Sources choice: Plate, 3D, Manual, Plate + 3D |
+| `exposure`, `threshold`, `sourceGain`, `track`, `flareTint`, `flareTintColor`, `ghostScale` | the values of those parameters |
+| `manual` | the manual source in plate pixels, y from the bottom: `on`, `x`, `y`, `sizePx`, `brightness`, `width`, `height` |
+| `manualEmitter` | the scene schema's default manual emitter, as a JSON text |
+| `pixelAspect`, `colorspace` | the plate's pixel aspect and `LENSED_COLORSPACE_` value |
+| `sceneLights` | the camera and lights of the 3D scene, as a JSON text; 3D and Plate + 3D need a camera |
+| `rows` | the Layers rows, each `name`, `on`, and `gain` (null for a row that is not a layer) |
+
+| Edit | Value |
+|---|---|
+| `rigFile` | the path of the rig file of an edited lens |
+| `exposure`, `threshold`, `sourceGain`, `ghostScale`, `flareTint`, `flareTintColor`, `cameraFit` | the returned values; `ghostScale` only when `link.ghostScaleEdited` |
+| `focusDistanceMm`, `fNumber`, `zoomPosition`, `sceneUnitToMm`, `plateSqueeze` | the rig's value, when it differs from the one sent |
+| `flicker.<field>`, `track.<field>` | each field of the rig's `flicker` and `sources.track` |
+| `manual.on`, `manual.position`, `manual.brightness`, `manual.sizePx` | the manual source; the position is `[x, y, plate height]` |
+| `row.<name>.on`, `row.<name>.gain` | a layer row's switch, off for a row a solo hides, and its gain, when it differs from the one sent |
+
 ### Threads and failures
 
 - One engine is used by one thread at a time. Separate engines may render at the same time on the shared device.
@@ -357,6 +392,8 @@ Locks, in the order a thread takes them: the host's lock of an instance, the eng
 - That reads of layer subsets match a read of every layer.
 - That an engine that packed earlier frames draws a frame as an engine that draws it first does.
 - That tracking gives each frame the same sources in any render order, forward and backward.
+
+`cargo test -p lensed-ffi --lib` checks the host link without the app: the files of a request, the camera a 3D choice needs, and the edits of an accepted scene.
 
 `cargo test -p lensed-ffi --test rig_fields` checks the rig field calls: that the section defaults equal `defaults` of `plugins/nuke/lensed_rig_data.json` for every path of the field table and the presets, the order of override, rig file, and default, the merge rules, the depth of field quality (the panel data's rungs against `DEPTH_OF_FIELD_RUNGS` of lensed-core, the values shown against `normalize_rig_value` of the merged rig, a rung chosen, custom chosen, and a field edited by hand), and the lens library's order and labels.
 
@@ -425,6 +462,20 @@ For each frame the plugin:
 - The frame f-number above 0 is patched as `iris.fNumber`, and the frame zoom at 0 and above as `lens.zoom.position` for a rig file with `lens.zoom`, each kept to its field's valid range, at the render's frame.
 - Frames may come in any order. Calls to one instance are serialized by its lock.
 - The overlay draws the tracked sources of the last tracked render at the viewer's time in OpenGL: amber on the plate, blue past its edge, violet carried with its motion over 8 frames and its carried frame count, dimmer as it fades.
+- The overlay draws a handle for Focus point and one for Position, and a drag of a handle in the viewer sets the parameter (Viewer handles).
+
+Viewer handles:
+
+| Handle | Shape | Shown while |
+|---|---|---|
+| Focus point | a green cross in a circle | Focus from is Point |
+| Position | a white cross in a diamond | Add manual source is on, for every choice of Sources |
+
+- A pen down within 10 screen pixels of a handle (`kPickRadius`) takes the nearest one, and Focus point when both are at one place. Any other pen action is left to the host.
+- The handle follows the pen, and the parameter is set once, at the pen up or when the overlay loses the focus. A click without a move sets nothing.
+- A parameter with keys gets a key at the viewer's time; one without keys gets the value. Each drag is one undo step (`paramEditBegin`, `paramEditEnd`).
+- A handle's canonical x is the parameter's value times the source clip's pixel aspect ratio, and its y is the value, which puts it over the source pixel a render reads (value times render scale).
+- On a host that sets `kOfxParamPropHasHostOverlayHandle` on the parameter, the plugin sets `kOfxParamPropUseHostOverlayHandle` and draws no handle of its own. It draws none in Nuke either, where the knobs have Viewer handles.
 
 Frames read while tracking:
 
@@ -443,32 +494,36 @@ Frames read while tracking:
 
 ### Parameters
 
-The parameters are arranged as the Lensed node's panel in Nuke (`docs/NUKE.md`). Lens and Reset to lens come first, then a group per tab of the node with a group per section.
+The parameters are arranged as the Lensed node's panel in Nuke (`docs/NUKE.md`) and the After Effects plugin's panel. Lens, Reset to lens, and Open in Lensed (App link below) come first, then a group per tab of the node with a group per section.
 
 | Group | Name | Holds | Open |
 |---|---|---|---|
-| Lensed | `tab_lensed` | Lens, Focus, Look, Sources, Layers | yes |
+| Lensed | `tab_lensed` | Lens, Look, Sources, Layers | yes |
 | Lens | `section_lens` | Rig file, Hood, Sensor response, f-number, Zoom, Squeeze | yes |
-| Focus | `section_focus` | Focus from, Focus (mm), Focus depth (mm), Focus point | yes |
-| Look | `section_look` | Exposure, Output, Ghost resolution, GPU memory share | yes |
+| Look | `section_look` | Exposure, Flare tint, Flare tint color, Output, Ghost resolution, GPU memory share | yes |
 | Sources | `section_sources` | Sources, Threshold, Gain, Add manual source, Track sources, Show tracks, Position, Brightness, Size | yes |
-| Layers | `layersGroup` | the layer rows in the Nuke node's order, then the hidden Switch sections, Rows version, and Fractions placed | yes |
-| Sources | `tab_sources` | Input, Depth layers, 3D scene, Tracking, Detection, Scene lights | no |
+| Layers | `layersGroup` | the layer rows in the Nuke node's order, then the hidden Switch sections, Rows version, and Fractions placed | no |
+| DoF | `tab_dof` | Enabled (`rig_depthOfField_enabled`), then Focus, Depth, Depth of field | yes |
+| Focus | `section_focus` | Focus from, Focus distance (mm) of the rig, Focus (mm), Focus depth (mm), Focus point | yes |
+| Depth | `section_depth` | Depth unit, Inverse depth | yes |
+| Depth of field | `section_flare_depth_of_field` | the other fields of the Depth of field section | no |
+| Source settings | `tab_sources` | Input, 3D scene, Tracking, Detection, Scene lights | no |
 | Input | `section_input` | Plate, Colorspace | no |
-| Depth layers | `section_depth` | Depth unit, Inverse depth | no |
 | 3D scene | `section_3d_scene` | Scene lights, Camera aperture, Camera focal length, Scene unit, Lens fit | no |
 | Tracking | `trackGroup` | Retrack and the tracking parameters | no |
 | Barrel and hood | `tab_lens` | Barrel preset, then the Barrel, Mount throat, Hood, Rims, and Edge scatter sections | no |
-| Flare | `tab_flare` | Flare tint and Flare tint color, then the Iris, Ghosts, Starburst, Glare, Lens blur, Focus, Depth of field, and Render sections | no |
-| Contamination | `tab_contamination` | Preset, then Contamination settings | no |
-| Sensor | `tab_sensor` | the Sensor, Active area, Reflection, Bloom, Halation, Noise, Grain, Highlights, Filter and mosaic, and Sensor dust sections | no |
+| Flare | `tab_flare` | the Iris, Ghosts, Starburst, Glare, Lens blur, and Render sections | no |
+| Contamination | `tab_contamination` | Preset, then Contamination settings, Front element, Rear element, Pane, Inner surface | no |
+| Sensor | `tab_sensor` | the Sensor settings, Active area, Reflection, Bloom, Halation, Noise, Grain, Highlights, Filter and mosaic, and Sensor dust sections | no |
 | Flicker | `flickerGroup` | the flicker parameters | no |
+| More lights | `moreLightsGroup` | light slots 2 to 16; hidden | no |
+| Focus | `section_flare_focus` | nothing; hidden | no |
 
 f-number (`rig_iris_fNumber`) and Zoom (`rig_lens_zoom_position`, 0 to 1) are the rig fields of the Lensed tab, in the Lens group. Zoom is enabled only while the rig file has `lens.zoom`, an edit of it on another lens changes nothing, and the render leaves out a zoom position from the rig overrides for a rig file without `lens.zoom` (`merge_rig` of `engine/lensed-session/src/session.rs`).
 
 Squeeze (`lensSqueeze`) under them shows the nominal squeeze of the rig file's lens (`lensed_lens_squeeze`, Sensor size), which sets the sensor height of a desqueezed plate; it does not edit, is not saved, and its label and tooltip are those of the Nuke node's Squeeze.
 
-A rig field section's group is `section_<tab>_<section>`, lower case with spaces as underscores, such as `section_barrel_and_hood_mount_throat`, and starts closed. Every label is 22 characters or fewer.
+A rig field section's group is `section_<tab>_<section>`, lower case with spaces as underscores, such as `section_barrel_and_hood_mount_throat`, and starts closed. A section named as its tab is labeled `<section> settings`. The contamination section has a group per element, `section_contamination_front`, `_rear`, `_pane`, and `_inner`, and its other fields are in Contamination settings. Every label is 22 characters or fewer.
 
 | Label | Name | Type | Default | Range | Does |
 |---|---|---|---|---|---|
@@ -569,6 +624,7 @@ Each rig field of the Nuke node's tabs is a parameter named as the node's knob (
 | Rig file, Rig overrides, or Lens | sets every field, Lens, Lens reference, and the two preset choices to the rig (`lensed_rig_field_values`); a Rig file that cannot be read is first set to the file Lens reference resolves to |
 | Lens, by the user | sets Rig file to that lens; Custom rig file... keeps it |
 | Reset to lens | clears Rig overrides |
+| Open in Lensed, by the user | opens the frame in the app and applies its answer (App link below) |
 | sync private data (`kOfxActionSyncPrivateData`) | sets every field, Lens, and the two preset choices to the rig |
 | Barrel preset, by the user | merges the preset's barrel fields and `lens.barrel.enabled`, and sets Barrel to its switch |
 | Depth of field Enabled switched on, by the user | also merges `depthOfField.fill` and `depthOfField.compensateVignetting` true, and leaves `depthOfField.compensateDistortion` as it is |
@@ -689,6 +745,38 @@ Host behavior the parameters depend on:
 - Nuke evaluates a TCL expression in a file path mode string at each render frame and passes other strings as they are. Scene lights is a file path mode string, and Scene light selection is a plain string.
 - Retrack counts its press in `trackEpoch`, and the host renders again.
 
+#### App link
+
+Open in Lensed (`openApp`) opens the effect's frame, lens, and look in the Lensed app and applies what the app sends back, by the calls of Host link above.
+
+| Step | The plugin |
+|---|---|
+| the press | runs the steps below inside the instance changed action of the button |
+| the frame | fetches Source and the depth layer clips at the time and render scale of the action, and reads the rig and the parameters, as a render does |
+| no image from the host | sends the frame of the last render: its plate and depth layers, with the parameters at its time |
+| no image and no earlier render | shows a message and opens nothing |
+| the link files | writes the plate, a depth EXR per connected depth layer, and the link file, with the host's label (`kOfxPropLabel`) as the link's host |
+| the wait | shows a modal window with Stop waiting, over the host's main window (`kOfxPropHostOSHandle`) when it belongs to the calling thread, else over the thread's active window |
+| the answer | sets the parameters inside the same action, in one `paramEditBegin` and `paramEditEnd` step named Lensed from the app |
+
+| File | Folder | Holds |
+|---|---|---|
+| `lensed_<effect>_<time>.lensedlink.json`, `.plate.exr`, `.depth.exr`, `.depth2.exr`, `.depth3.exr`, `.lensedreturn.json` | `lensed_ofx` in the temp folder | the scene, the plate, the depth layers from the nearest, and the answer |
+| `lensed_<effect>.<hash>.rig.json` | `edited` in the user folder (`docs/PACKS.md`) | a rig the app sent back, named by its content |
+
+- `<effect>` is the process id in hexadecimal and the number of the instance in it, and `<time>` the seconds since 1970 at the press.
+- A press removes the link, plate, depth, and return files of the instance's earlier presses.
+- The app is found, the wait ends, and an accepted scene sets the parameters as in the After Effects plugin (After Effects plugin, App link), with the differences below.
+- A parameter that holds the returned value already is not set, so its keyframes stay as they are.
+- An instance the host deletes during the wait takes no answer.
+
+| After Effects | OpenFX |
+|---|---|
+| the files are in `<project name>_lensed/` beside the project | the temp folder and the user folder; OpenFX gives a plugin no project path |
+| the project path in `link.script` | empty |
+| an edited lens clears the rig overrides and sets `mechanism` to 1 | also shows Custom rig file... in Lens |
+| an f-number or zoom with keyframes takes the returned value | the fields have no keyframes, and the rig file holds both |
+
 ### Bundle
 
 ```
@@ -760,15 +848,17 @@ The test host is a minimal OpenFX host:
 - It checks that Focus (mm) keyed at two frames with Focus from on Distance, and Frame f-number keyed at two frames, render a different picture at each key and write each frame's value to the log, and that Frame zoom keyed on a rig file without `lens.zoom` changes nothing.
 - It checks that a fresh instance of a host that hands the normalized defaults over unconverted starts its manual source at 0.68, 0.62 and Focus point at 0.5, 0.5 of the frame in pixels, rendering as the same position typed in pixels, and that a converted default and a saved project with Fractions placed on keep their positions.
 - It checks the placement of the defaults without rendering (`--placement <bundle dir>` runs these checks alone): a host that holds them as floats, a host with no frame size at create instance that reports a project at a later instance changed or sync private data, the source clip's region of definition with no project size, a position other than its fraction, and a position set to its fraction after the placement.
+- It checks the viewer handles without rendering (`--handles <bundle dir>` runs these checks alone) by sending pen actions to the overlay: each Focus from mode, Add manual source on and off, the pick radius at three zooms, the pen's offset kept, one undo step per drag, a key set on an animated position, pixel aspect 2 at render scales 1 and 0.5, a drag that loses the focus or has no pen up, and a host with handles of its own.
 - It checks the iris mechanism of a project saved before 0.1.2 without rendering (`--mechanism <bundle dir> <scratch dir>` runs these checks alone): Mechanism kept off on a library lens through a sync and a reopen, then following the lens after a lens chosen, Reset to lens, a rig file set, or Mechanism switched on; a saved override and a rig file without the mechanism kept; and a rig file that is not there yet.
+- On Windows `--openapp <bundle dir> <empty scratch dir>` checks Open in Lensed without rendering, with the test host itself as the app: its place and label, the files, a cancel, an app that closes, an accept with and without an edited lens, the last render's frame, and the messages without a frame or a camera. `test.ps1` runs it.
 - It checks that a saved project whose Mechanism state the host did not keep renders as with the override that keeps Mechanism off.
-- It checks the rig field parameters: each field of `lensed_fields.inc` with its label, tooltip, and section; a fresh instance showing its default rig; a user edit of the f-number becoming an override that changes the render; a new rig file moving the fields not edited; Reset to lens; the barrel and contamination presets and custom; and the Lens choice setting Rig file.
+- It checks the rig field parameters: each field of `lensed_fields.inc` with its label, tooltip, and group; the groups with their order, labels, parents, and open states; a fresh instance showing its default rig; a user edit of the f-number becoming an override that changes the render; a new rig file moving the fields not edited; Reset to lens; the barrel and contamination presets and custom; and the Lens choice setting Rig file.
 - It checks that a lens reference whose pack is not installed and a lens the library lacks fail the render with their messages and write their log lines.
 - It checks that a plate encoded with sRGB and with BT.1886 gives, decoded, the beauty and ghosts sums of its linear original within 1e-4 relative, that a plate with infinite and NaN pixels renders with the infinite pixels as a source of 65504, and that every label is 22 characters or fewer.
 
 `lensed_ofx_testhost --job <bundle> <job file>` runs the directives of a job file on one instance, one per line: the Source clip and the depth layer clips from raw float files, parameters and choices, the render scale, and renders whose outputs it writes as raw float files, or which it expects to fail with a message. The directives are listed at `job` in `plugins/ofx/testhost/testhost.cpp`.
 
-With the `LENSED_OFX_LOG` environment variable naming a file, the plugin appends one line to it per render (time, frame, source size, threshold, the tracked and carried sources with the three largest, the frames read for tracking, the sum of the output, and the time taken), one per render with depth layers (their number and size, the source size, the depth unit, and Inverse depth), one per render with a focus not the rig's (`focus frame <frame>: from <Focus from>, depth <mm> mm, focus <mm> mm`), one per render with a frame f-number or zoom (`animated frame <frame>: f-number <n>, zoom <z>`), one per position a new instance places (`placed <parameter> at <x> <y> of a project of <w> by <h>`), per overlay draw, and per changed parameter with its change reason.
+With the `LENSED_OFX_LOG` environment variable naming a file, the plugin appends one line to it per render (time, frame, source size, threshold, the tracked and carried sources with the three largest, the frames read for tracking, the sum of the output, and the time taken), one per render with depth layers (their number and size, the source size, the depth unit, and Inverse depth), one per render with a focus not the rig's (`focus frame <frame>: from <Focus from>, depth <mm> mm, focus <mm> mm`), one per render with a frame f-number or zoom (`animated frame <frame>: f-number <n>, zoom <z>`), one per position a new instance places (`placed <parameter> at <x> <y> of a project of <w> by <h>`), per overlay draw of tracked sources, per handle drawn (its canonical position, the pixel scale, and whether an OpenGL context is current), per pen down on the overlay, per value a handle sets, and per changed parameter with its change reason.
 A render whose rig file does not read writes one line per cause, worded as the After Effects Warnings rows:
 
 | Cause | Line |
@@ -951,6 +1041,8 @@ Checked in DaVinci Resolve 21.2 on Windows, on the Color, Edit and Fusion pages,
 - Resolve delivers every frame of a video clip the plugin reads, before and after the render frame, so tracking and its backward pass run as in Nuke.
 - On an adjustment clip, and on the Edit page for a clip with a Fusion composition, Resolve delivers the rendered frame and black for most others, so sources are found but not carried.
 - The overlay draws in the viewer's Open FX Overlay mode.
+- Resolve draws no handle of its own for a 2D parameter on the Color page, nor on the Fusion page for one without keys.
+- On the Fusion page an animated Focus point or Position shows a path handle of Fusion's own, away from the point.
 - A parameter edit arrives as `OfxChangeUserEdited` and a value the plugin sets as `OfxChangePluginEdited`.
 - Resolve makes separate instances for the viewer and for its thumbnails (92 by 46 and 288 by 162 pixels), each with its own engine and its own tracker.
 - Resolve does not cancel a render in progress, and renders every request it has queued.
@@ -976,6 +1068,8 @@ Checked in DaVinci Resolve 21.2 on Windows, on the Color, Edit and Fusion pages,
 
 ### Not checked
 
+- Open in Lensed in DaVinci Resolve, Fusion, and Nuke: whether the host delivers images in an instance changed action, and how its window behaves during the wait.
+- The viewer handles of Focus point and Position in Resolve, on the Color and Fusion pages, and in Natron. The test host covers them.
 - A color managed Resolve project, and Resolve's Cut and Fairlight pages.
 - Source images whose bounds do not start at the origin (overscan, crops) and proxy render scales, which change the sensor size.
 - The persistent message display and the abort behavior of Natron. `plugins/ofx/testhost/testhost.cpp` covers both through its own host.
@@ -1085,7 +1179,7 @@ The parameters are those of the OpenFX plugin, with its labels, names, defaults,
 | Show tracks, the overlay | none |
 | Zoom, disabled for a lens without `lens.zoom` | always enabled; an edit of it on such a lens changes nothing |
 | Tracked sources file, Track epoch, Scene light selection, Sources from the plate, More lights | none |
-| none | Open in Lensed, a button under Reset to lens (App link below) |
+| Open in Lensed (`openApp`) | the same button, with the differences of the OpenFX plugin's App link |
 | Switch sections (hidden) | Switch sections, invisible |
 | Rows version (hidden integer) | `rows` of the rig state (Rig state below) |
 | Mechanism state (hidden integer) | `mechanism` of the rig state (Rig state below) |
@@ -1218,7 +1312,7 @@ The instance's sequence data holds the rig state, saved with the project: the ri
 
 #### App link
 
-Open in Lensed opens the effect's frame, lens, and look in the Lensed app, and applies what the app sends back, by the host link of `docs/SCENE.md` (the Nuke node's side is `plugins/nuke/lensed_link.py`).
+Open in Lensed opens the effect's frame, lens, and look in the Lensed app, and applies what the app sends back, by the host link of `docs/SCENE.md` and the module of Host link above (the Nuke node's side is `plugins/nuke/lensed_link.py`).
 
 | Step | The plugin |
 |---|---|
@@ -1269,7 +1363,7 @@ Open in Lensed opens the effect's frame, lens, and look in the Lensed app, and a
 | `flicker` | the flicker parameters |
 | `sources.track` | Track sources and the tracking parameters |
 | `link.manualPx` | Add manual source, Position, Brightness, Size |
-| `view.layers.rows` | each row's gain; a row that switches an effect follows the rig, Plate and Response the row, and a soloed row leaves them off |
+| `view.layers.rows` | the gain of each row the app changed; a row that switches an effect follows the rig, Plate and Response the row, and a soloed row leaves them off |
 
 - Sources, Output, and Colorspace keep their values.
 - A parameter with keyframes takes the value at the current time.
@@ -1284,6 +1378,7 @@ Open in Lensed opens the effect's frame, lens, and look in the Lensed app, and a
 
 With the `LENSED_AE_LOG` environment variable naming a file, the plugin appends one line to it per global setup, parameter setup, engine creation, `PF_Cmd_SEQUENCE_SETUP` (the instance's id), `PF_Cmd_SEQUENCE_RESETUP` (the id and the copies of its sequence data alive), `PF_Cmd_SEQUENCE_SETDOWN` (the id, the copies, and whether the engine is released), Mechanism state set on a saved project, user change, rig state change, `PF_Cmd_UPDATE_PARAMS_UI`, setting of the Warnings rows (each name and the result of `PF_UpdateParamUI`), and frame not drawn, and per render the frame, the layer size and depth, the plate's sum and peak, the number of sources, the tracked and carried sources with the three largest, the frames read for tracking, the sum of the output, the time taken, and that time split into the wait for the engine, the parameters and rig, the plate copy, the engine, and the output copy.
 A rig file that changes adds one line with its warnings: the fields the build does not know and the file's recorded writer (`docs/ARCHITECTURE.md`, Schema version).
+The engine's GPU log lines are added as lines that start with `GPU:` (`engine/lensed-gpu/README.md`, GPU log).
 With `LENSED_PROFILE` also set, each render adds a line listing the engine stages that took longest.
 
 ### Host check

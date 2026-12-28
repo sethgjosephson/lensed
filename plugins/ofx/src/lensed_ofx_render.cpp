@@ -94,6 +94,22 @@ void debugLog(const char *format, ...) {
     std::fclose(f);
 }
 
+// Writes the engine's GPU log lines that no call has taken yet to the debug log.
+void debugLogGpu() {
+    if (!debugLogPath()) return;
+    size_t len = 0;
+    if (lensed_gpu_log(nullptr, 0, &len) != LENSED_OK || len == 0) return;
+    std::string text(len + 1, '\0');
+    if (lensed_gpu_log(&text[0], text.size(), &len) != LENSED_OK) return;
+    text.resize(len);
+    size_t at = 0;
+    while (at <= text.size()) {
+        size_t end = std::min(text.find('\n', at), text.size());
+        debugLog("GPU: %s", text.substr(at, end - at).c_str());
+        at = end + 1;
+    }
+}
+
 OfxStatus failWith(OfxImageEffectHandle effect, const std::string &what, OfxStatus status = kOfxStatFailed) {
     postError(effect, "Lensed: " + what);
     return status;
@@ -316,35 +332,60 @@ double sampleDepth(const Instance &inst, double u, double v) {
     return NAN;
 }
 
-OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
+// Reads the parameters and images of a frame into the engine and draws it; with `capture`, fills it once the plate and the rig are read, before the sources are tracked, and draws nothing.
+OfxStatus renderFrame(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs, LinkFrame *capture) {
     InstancePtr inst = instanceOf(effect);
     if (!inst) return kOfxStatErrBadHandle;
     OfxTime time = 0;
     gProp->propGetDouble(inArgs, kOfxPropTime, 0, &time);
-    OfxRectI window;
+    OfxRectI window = {0, 0, 0, 0};
     gProp->propGetIntN(inArgs, kOfxImageEffectPropRenderWindow, 4, &window.x1);
     const auto renderStart = std::chrono::steady_clock::now();
     // Times of the steps of this render in milliseconds since renderStart, for the log.
     auto sinceStart = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - renderStart).count(); };
     double tSource = 0.0, tFetched = 0.0, tLocked = 0.0, tPlate = 0.0, tScene = 0.0, tDrawn = 0.0, tRead = 0.0;
 
+    // An error is posted on the effect, or goes to the capture.
+    auto fail = [&](const std::string &what, OfxStatus status = kOfxStatFailed) {
+        if (!capture) return failWith(effect, what, status);
+        capture->error = what;
+        return status;
+    };
+    double renderScale[2] = {1.0, 1.0};
+    gProp->propGetDoubleN(inArgs, kOfxImageEffectPropRenderScale, 2, renderScale);
+
     Image source, output;
     // A host that cancels a render (Nuke does when a knob changes mid render) fails the image fetch, and abort() may not report it yet.
     // A connected input that fails to deliver an image is an upstream error or a cancel, which the host reports on the upstream node, so nothing is posted for it.
     if (!source.fetch(effect, kOfxImageEffectSimpleSourceClipName, time)) {
         if (!clipConnected(effect, kOfxImageEffectSimpleSourceClipName)) {
-            return failWith(effect, "the Source input is not connected.");
+            return fail("the Source input is not connected.");
         }
-        return kOfxStatFailed;
+        if (!capture) return kOfxStatFailed;
+        // The host delivered no image outside a render, so the frame is the last render's, whose plate the engine holds.
+        std::lock_guard<std::mutex> guard(inst->lock);
+        const Instance::HeldFrame &held = inst->held;
+        uint32_t w = 0, h = 0;
+        if (!held.valid || !inst->engine || lensed_scene_plate_get(inst->engine, held.colorspace, &w, &h, nullptr, 0) != LENSED_OK) {
+            return fail("the host gave no image of this frame. Show the frame in the viewer, then press Open in Lensed again.");
+        }
+        capture->plate.resize((size_t)w * h * 3);
+        if (lensed_scene_plate_get(inst->engine, held.colorspace, &w, &h, capture->plate.data(), capture->plate.size()) != LENSED_OK) return fail(engineError("plate"));
+        capture->held = true;
+        time = held.time;
+        source.bounds = held.bounds;
+        renderScale[0] = held.scale[0];
+        renderScale[1] = held.scale[1];
     }
+    const bool fromHost = !capture || !capture->held;
     tSource = sinceStart();
-    if (!output.fetch(effect, kOfxImageEffectOutputClipName, time)) return kOfxStatFailed;
+    if (!capture && !output.fetch(effect, kOfxImageEffectOutputClipName, time)) return kOfxStatFailed;
     tFetched = sinceStart();
-    if (source.depth != kOfxBitDepthFloat || output.depth != kOfxBitDepthFloat) {
-        return failWith(effect, "only 32 bit float images are supported; the host sent " + source.depth + " and " + output.depth + ".", kOfxStatErrUnsupported);
+    if ((fromHost && source.depth != kOfxBitDepthFloat) || (!capture && output.depth != kOfxBitDepthFloat)) {
+        return fail("only 32 bit float images are supported; the host sent " + source.depth + (capture ? "" : " and " + output.depth) + ".", kOfxStatErrUnsupported);
     }
     int inCh = source.channels(), outCh = output.channels();
-    if (!inCh || !outCh) return failWith(effect, "only RGBA and RGB images are supported.", kOfxStatErrUnsupported);
+    if ((fromHost && !inCh) || (!capture && !outCh)) return fail("only RGBA and RGB images are supported.", kOfxStatErrUnsupported);
 
     std::string rigPath;
     int colorspace = 0, outputMode = 0, track = 0;
@@ -417,8 +458,6 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
             lights.push_back(l);
         }
     }
-    double renderScale[2] = {1.0, 1.0};
-    gProp->propGetDoubleN(inArgs, kOfxImageEffectPropRenderScale, 2, renderScale);
     std::vector<LensedLayerGain> gains;
     for (const std::string &name : gLayers) {
         int enabled = 1;
@@ -433,7 +472,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     std::lock_guard<std::mutex> guard(inst->lock);
     tLocked = sinceStart();
     AbortContext abortContext{effect};
-    if (gEffect->abort(effect)) return kOfxStatFailed;
+    if (!capture && gEffect->abort(effect)) return kOfxStatFailed;
 
     // An engine that panicked refuses every further call, so it is destroyed here and the next render makes a new one.
     auto engineFail = [&](LensedStatus status, const char *step) {
@@ -441,6 +480,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         if (status == LENSED_PANIC && inst->engine) {
             lensed_engine_destroy(inst->engine);
             inst->engine = nullptr;
+            inst->held.valid = false;
             inst->depthSet = false;
             inst->depthWidth = inst->depthHeight = inst->depthLayers = 0;
             inst->rigPath.clear();
@@ -450,7 +490,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
             inst->viewRows.clear();
             inst->overrides.clear();
         }
-        return failWith(effect, text);
+        return fail(text);
     };
 
     if (!inst->engine) {
@@ -458,10 +498,10 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         LensedEngineOptions options{gResources.empty() ? nullptr : kernels.c_str(), 0};
         // Every instance renders on the process's engine pool (LENSED_ENGINES GPU engines), so GPU memory does not grow with the number of instances.
         inst->engine = lensed_engine_create_pooled(&options);
-        if (!inst->engine) return failWith(effect, engineError("engine"));
+        if (!inst->engine) return fail(engineError("engine"));
         // A render keeps only the output layer, and the engine drops its readback buffers after each render (docs/PLUGINS.md, Memory).
         LensedStatus policy = lensed_engine_set_memory_policy(inst->engine, LENSED_MEMORY_KEEP_REQUESTED_LAYERS | LENSED_MEMORY_RELEASE_READBACK);
-        if (policy != LENSED_OK) return failWith(effect, engineError("memory policy"));
+        if (policy != LENSED_OK) return fail(engineError("memory policy"));
     }
     LensedEngine *e = inst->engine;
     LensedStatus st = LENSED_OK;
@@ -498,15 +538,15 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
             const long long failedFrame = (long long)std::max(0.0, std::floor(time + 0.5));
             if (ref.empty()) {
                 logRigFailure(failedFrame, rigPath, ref, error);
-                return failWith(effect, "cannot read the rig file " + rigPath);
+                return fail("cannot read the rig file " + rigPath);
             }
             if (!resolveLensRef(ref, resolved, error)) {
                 logRigFailure(failedFrame, rigPath, ref, error);
-                return failWith(effect, error);
+                return fail(error);
             }
             if (!readFile(resolved, text)) {
                 logRigFailure(failedFrame, resolved, ref, error);
-                return failWith(effect, "cannot read the rig file " + resolved);
+                return fail("cannot read the rig file " + resolved);
             }
             rigPath = resolved;
         }
@@ -518,15 +558,18 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     }
     // The sensor size and the frame, before the focus is found from the rig at this frame.
     const int w = source.bounds.x2 - source.bounds.x1, h = source.bounds.y2 - source.bounds.y1;
-    if (w <= 0 || h <= 0) return failWith(effect, "the source image is empty.");
+    if (w <= 0 || h <= 0) return fail("the source image is empty.");
     if ((st = lensed_scene_set_sensor_size(e, (uint32_t)w, (uint32_t)h)) != LENSED_OK) return engineFail(st, "sensor size");
     const long long frameNumber = (long long)std::max(0.0, std::floor(time + 0.5));
     if ((st = lensed_scene_set_frame(e, (uint32_t)frameNumber)) != LENSED_OK) return engineFail(st, "frame");
 
     // The depth layers whose RGBA and depth clips are both connected, nearest first, all of the first one's size; without one the engine holds no depth plate.
     // Layers equal to those the engine holds already are not set again, so a new exposure or a repeated frame keeps the packed plate, its fill, and the depth of field's held state.
+    // A held frame keeps the depth layers of its render.
     int depthLayers = 0, depthW = 0, depthH = 0;
-    {
+    if (!fromHost) {
+        depthLayers = inst->depthSet && inst->depthWidth > 0 ? inst->depthLayers : 0;
+    } else {
         int depthUnit = 2, depthInverse = 0;
         gParam->paramGetValueAtTime(param(effect, kParamDepthUnit), time, &depthUnit);
         gParam->paramGetValueAtTime(param(effect, kParamDepthInverse), time, &depthInverse);
@@ -543,16 +586,16 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
             const int cc = color.channels();
             const int dc = depth.components == kOfxImageComponentAlpha ? 1 : depth.channels();
             if (color.depth != kOfxBitDepthFloat || depth.depth != kOfxBitDepthFloat || !cc || !dc) {
-                return failWith(effect, std::string("the ") + kDepthColorClips[k] + " depth layer needs 32 bit float RGBA and depth images.", kOfxStatErrUnsupported);
+                return fail(std::string("the ") + kDepthColorClips[k] + " depth layer needs 32 bit float RGBA and depth images.", kOfxStatErrUnsupported);
             }
             if (depth.bounds.x1 != color.bounds.x1 || depth.bounds.y1 != color.bounds.y1 || depth.bounds.x2 != color.bounds.x2 || depth.bounds.y2 != color.bounds.y2) {
-                return failWith(effect, std::string("the ") + kDepthColorClips[k] + " clip and its depth clip have different bounds.");
+                return fail(std::string("the ") + kDepthColorClips[k] + " clip and its depth clip have different bounds.");
             }
             if (depthLayers == 0) {
                 depthW = cw;
                 depthH = chh;
             } else if (cw != depthW || chh != depthH) {
-                return failWith(effect, std::string("the ") + kDepthColorClips[k] + " depth layer has another size than the nearer layers.");
+                return fail(std::string("the ") + kDepthColorClips[k] + " depth layer has another size than the nearer layers.");
             }
             const size_t base = mm.size();
             rgba.resize((base + (size_t)cw * chh) * 4);
@@ -797,8 +840,33 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     // The plate: the source frame, rows top first, as the engine takes it; OpenFX rows run bottom first.
     std::vector<float> &plate = inst->plate;
     const double tRig = sinceStart();
-    copyPlate(source, plate, transfer);
+    if (fromHost) copyPlate(source, plate, transfer);
     tPlate = sinceStart();
+    if (capture) {
+        LinkFrame &f = *capture;
+        f.rigText = inst->rigText;
+        f.overrides = inst->overrides;
+        f.patch = inst->patch;
+        f.viewRows = inst->viewRows;
+        if (fromHost) f.plate.swap(plate);
+        f.width = w;
+        f.height = h;
+        // The depth layers the engine holds, which a purge of the caches leaves without a copy here.
+        if (inst->depthSet && inst->depthWidth > 0) {
+            f.depthRgba = inst->depthRgba;
+            f.depthMm = inst->depthMm;
+            f.depthWidth = inst->depthWidth;
+            f.depthHeight = inst->depthHeight;
+            f.depthLayers = inst->depthLayers;
+        }
+        f.colorspace = colorspace;
+        f.frame = frameNumber;
+        f.time = time;
+        f.bounds = source.bounds;
+        f.scale[0] = renderScale[0];
+        f.scale[1] = renderScale[1];
+        return kOfxStatOK;
+    }
 
     // A number as the panel shows it, with up to 4 significant digits.
     auto numberText = [](double v) {
@@ -817,6 +885,8 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     // The tracker keeps the state of every frame it tracked (lensed_scene_track_latest_before), so a frame tracks from the frame before it whatever order the host renders in.
     // When the frames between the latest one it holds (or the first of trackSpan, when that is later) and this one are missing, the source is read at each of them and tracked first; an abort stops there, and the frames tracked so far are kept.
     const bool tracking = readsPlate(sources) && track;
+    // Tracking sets other frames as the plate, so the engine holds a render's frame again once its own plate is set.
+    inst->held.valid = false;
     if (tracking) {
         int64_t latest = -1;
         if ((st = lensed_scene_track_latest_before(e, threshold, (uint32_t)frameNumber, &latest)) != LENSED_OK) return engineFail(st, "tracking");
@@ -886,6 +956,12 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         if ((st = lensed_scene_set_frame(e, (uint32_t)frameNumber)) != LENSED_OK) return engineFail(st, "frame");
     }
     if ((st = lensed_scene_set_plate(e, (uint32_t)w, (uint32_t)h, 3, plate.data(), colorspace)) != LENSED_OK) return engineFail(st, "plate");
+    inst->held.valid = true;
+    inst->held.time = time;
+    inst->held.bounds = source.bounds;
+    inst->held.scale[0] = renderScale[0];
+    inst->held.scale[1] = renderScale[1];
+    inst->held.colorspace = colorspace;
     // The engine holds its own copy of the plate, so the host side copies are freed.
     std::vector<float>().swap(plate);
     std::vector<float>().swap(inst->earlier);
@@ -1013,6 +1089,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     LensedView view{exposure, 0, 0, gains.data(), gains.size(), abortRequested, &abortContext, layers, 1};
     tScene = sinceStart();
     LensedStatus status = lensed_render(e, &view);
+    debugLogGpu();
     tDrawn = sinceStart();
     if (status == LENSED_CANCELLED) return kOfxStatFailed;
     if (status != LENSED_OK) return engineFail(status, "render");
@@ -1035,7 +1112,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
             for (float &v : pixels) v *= layerGain;
         }
     }
-    if ((int)lw != w || (int)lh != h) return failWith(effect, "the layer size differs from the source.");
+    if ((int)lw != w || (int)lh != h) return fail("the layer size differs from the source.");
     tRead = sinceStart();
     if (debugLogPath()) {
         double sum = 0.0;
@@ -1082,6 +1159,14 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         postWarning(effect, text);
     }
     return kOfxStatOK;
+}
+
+OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
+    return renderFrame(effect, inArgs, nullptr);
+}
+
+OfxStatus captureFrame(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs, LinkFrame &out) {
+    return renderFrame(effect, inArgs, &out);
 }
 
 }  // namespace lensed_ofx

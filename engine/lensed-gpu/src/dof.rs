@@ -383,6 +383,15 @@ fn compile_threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4)
 }
 
+// An error when the groups of one pipeline hold more storage buffers than the device lets a shader stage bind.
+fn check_storage_buffers(groups: &[&[wgpu::BindGroupLayoutEntry]], limit: u32, adapter: &str) -> Result<(), Error> {
+    let needed = groups.iter().flat_map(|g| g.iter()).filter(|e| matches!(e.ty, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { .. }, .. })).count();
+    if needed as u64 > limit as u64 {
+        return Err(Error::new(format!("depthOfField: the stage binds {needed} storage buffers at once, and {adapter} allows {limit}")));
+    }
+    Ok(())
+}
+
 // The compute pipelines of `entries` (entry, pipeline layout, module), compiled on compile_threads threads at once, each entry by the first thread free, in the order given.
 // Each thread catches the GPU errors of its compiles in error scopes of its own (Gpu::catch_errors), and the first error caught is returned.
 // The compile reports the step "compile" to `progress`, its parts the pipelines compiled.
@@ -401,8 +410,8 @@ fn compile(gpu: &Gpu, entries: &[(&'static str, &wgpu::PipelineLayout, &wgpu::Sh
                         let t = std::time::Instant::now();
                         let (p, caught) = gpu.catch_errors(|| gpu.compute(e, Some(layout), module, e));
                         lensed_core::profile::record(format!("dof.compile.{e}"), t.elapsed().as_secs_f64() * 1e3);
-                        if let Some(m) = caught.validation.or(caught.out_of_memory) {
-                            return Err(Error::new(format!("depthOfField: compiling {e}: {m}")));
+                        if let Some(m) = caught.any() {
+                            return Err(Error::new(format!("depthOfField: compiling {e}: {m}{}", crate::gpu::fault_note(gpu.adapter_info.backend.into()))));
                         }
                         progress.part();
                         made.push((i, p));
@@ -441,10 +450,12 @@ impl DofRenderer {
         let ro = wgpu::BufferBindingType::Storage { read_only: true };
         let rw = wgpu::BufferBindingType::Storage { read_only: false };
         let un = wgpu::BufferBindingType::Uniform;
-        let l0 = gpu.layout("dof lens", &[buf(0, ro), buf(1, ro), buf(2, ro), buf(3, ro), buf(4, un)]);
+        let e0 = [buf(0, ro), buf(1, ro), buf(2, ro), buf(3, ro), buf(4, un)];
         // The access of each binding of group 1, in binding order (kernels/dof.wgsl).
         let kinds = [un, ro, ro, rw, rw, rw, rw, rw, rw, ro, rw, rw, rw, ro, rw, un, ro, ro, ro];
         let e1: Vec<wgpu::BindGroupLayoutEntry> = kinds.iter().enumerate().map(|(i, &t)| buf(i as u32, t)).collect();
+        check_storage_buffers(&[&e0, &e1], gpu.limits.max_storage_buffers_per_shader_stage, &gpu.adapter_info.name)?;
+        let l0 = gpu.layout("dof lens", &e0);
         let l1 = gpu.layout("dof", &e1);
         let l2 = gpu.layout("dof chunk", &[buf(0, un)]);
         let lc = gpu.layout("dof conv", &[buf(0, un), buf(1, rw), buf(2, rw), buf(3, rw), buf(4, rw), buf(5, rw), buf(6, rw), buf(7, rw), buf(8, rw), buf(9, rw)]);
@@ -2047,3 +2058,25 @@ type BandNode = (f64, f64, f32, f32, f32, f32);
 
 // A band pass waiting for its kernel reaches: its band, weight, inverse depth, conv scale, kernel margin and node spacing in conv pixels, and its field nodes.
 type PendingPass = (usize, f32, f64, f32, usize, usize, Vec<BandNode>);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_with_too_few_storage_buffers_is_an_error() {
+        let entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let storage = |n: u32| (0..n).map(|b| entry(b, wgpu::BufferBindingType::Storage { read_only: b % 2 == 0 })).collect::<Vec<_>>();
+        let mut first = storage(4);
+        first.push(entry(4, wgpu::BufferBindingType::Uniform));
+        let second = storage(17);
+        assert!(check_storage_buffers(&[&first, &second], 21, "Card").is_ok());
+        let e = check_storage_buffers(&[&first, &second], 16, "Card").unwrap_err().0;
+        assert_eq!(e, "depthOfField: the stage binds 21 storage buffers at once, and Card allows 16");
+    }
+}

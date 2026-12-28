@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.3
+
+### Added
+
+- An Open in Lensed button in the OpenFX plugin, on Windows: it opens the frame, its depth layers, the lens, and the look in the app, and Accept sets them on the effect.
+- Handles in the viewer for Focus point and the manual source's Position in the OpenFX plugin. A drag is one undo step, and sets a key on a parameter that has keys.
+- A GPU log, `gpu.log`, in the app's log folder, written by the app and the plugins. It names the graphics card, the driver, each backend that failed, and the GPU step a run ended in.
+
+### Changed
+
+- The OpenFX panel follows the After Effects panel: a DoF group holds the depth of field switch, the focus, the depth settings, and the depth of field settings, Flare tint is in Look, and the contamination settings are split by element.
+- The light lost to smudges, hazes, and ridges follows each wavelength, so a rig with contamination renders differently.
+- The Nikkor-S 50mm has the clear radii of its patent example.
+
+### Fixed
+
+- On Windows, DirectX 12 is tried after any failure of Vulkan. It was tried only when no graphics card had Vulkan.
+- After a run that ended during a GPU step on Vulkan, the next start tries DirectX 12 first when `dxcompiler.dll` is found.
+- An error while the engine closes after a failed render no longer ends the app or the host.
+- The error for a graphics card that cannot start the engine names each backend tried and its error. Software adapters are refused by name, and depth of field names a card that allows too few storage buffers.
+- A smudge on a rear element carries the energy of its coverage.
+- Accept in the After Effects plugin leaves the layer gains the app did not change as they were.
+
 ## 0.1.2
 
 ### Added

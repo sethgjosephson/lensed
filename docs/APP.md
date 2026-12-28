@@ -105,6 +105,7 @@ The log folder holds the shell's log, the sidecar's log, and the files that reco
 | `running-<process id>.txt` | The marker of a run in progress, written at start and removed on a clean exit. |
 | `crash.txt` | The crash note of the last panic: time, version, panic message, location, thread, and the native engine's adapter and backend. |
 | `crash-previous.txt` | The crash note of the run before, moved there at start. |
+| `gpu.log`, `gpu_previous.log`, `gpu-step-<n>.txt` | The GPU log and the step files of the app and the plugins (`engine/lensed-gpu/README.md`, GPU log). |
 
 - A marker whose process no longer runs is a run that did not exit cleanly: a panic, a kill, or a GPU driver crash. The marker of a process that still runs, another window of the app, is left alone.
 - A panic the native engine recovers from also writes a crash note; the run still exits cleanly.

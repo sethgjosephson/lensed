@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 /* Version of the declarations in this file. */
-#define LENSED_ABI_VERSION 13
+#define LENSED_ABI_VERSION 14
 
 /* Status of a call. */
 typedef int32_t LensedStatus;
@@ -149,6 +149,10 @@ void lensed_engine_destroy(LensedEngine *engine);
 /* The adapter, backend, and layer format, valid until the engine is destroyed. */
 const char *lensed_engine_info(const LensedEngine *engine);
 
+/* Takes the lines of the process's GPU log that no call has taken yet, one per line, NUL terminated, into dst of capacity bytes; out_len receives the length without the NUL.
+ * dst may be null to ask for the length, which takes nothing. lensed_last_error keeps its message. */
+LensedStatus lensed_gpu_log(char *dst, size_t capacity, size_t *out_len);
+
 /* Sets the rig document (docs/ARCHITECTURE.md, Rig schema) as JSON text; it is migrated and normalized. */
 LensedStatus lensed_scene_set_rig_json(LensedEngine *engine, const char *json);
 
@@ -165,6 +169,10 @@ LensedStatus lensed_scene_set_view_rows(LensedEngine *engine, const char *rows_j
 
 /* Sets the plate: width times height pixels of channels floats (3 or 4, alpha ignored), rows top first, linear in colorspace; null data clears it. */
 LensedStatus lensed_scene_set_plate(LensedEngine *engine, uint32_t width, uint32_t height, uint32_t channels, const float *data, LensedColorspace colorspace);
+
+/* Copies the plate the engine holds, converted to colorspace: RGB floats, rows top first; LENSED_NOT_FOUND without a plate.
+ * dst may be null to ask for the size, else it holds capacity floats. */
+LensedStatus lensed_scene_plate_get(LensedEngine *engine, LensedColorspace colorspace, uint32_t *out_width, uint32_t *out_height, float *dst, size_t capacity);
 
 /* Sets the layered plate of the depth of field stage (docs/schema/depthoffield.md): layers layers (1 to 3) nearest first, each width times height pixels of premultiplied RGBA floats linear in colorspace and of depth floats along the optical axis in mm, rows top first, the layers one after another in each buffer.
  * A depth that is not finite or not positive is infinity; null rgba clears the depth plate. */
@@ -342,6 +350,30 @@ LensedStatus lensed_layers_release(LensedEngine *engine);
 /* Releases the GPU side of an engine and the layers of its last render, keeping its inputs, pack cache, and tracker history; the next render makes a GPU engine again and uploads the scene.
  * For a pooled engine this drops every GPU engine of its pool that no render holds now. */
 LensedStatus lensed_engine_release_gpu(LensedEngine *engine);
+
+/* A shot handed to the Lensed app; opaque. */
+typedef struct LensedLink LensedLink;
+
+/* What ended a wait for the app: Accept, Cancel, the app closed without an answer, or the user stopped the wait. */
+#define LENSED_LINK_ACCEPTED 1
+#define LENSED_LINK_CANCELLED 2
+#define LENSED_LINK_APP_CLOSED 3
+#define LENSED_LINK_STOPPED 4
+
+/* Hands a frame and its look to the Lensed app by the host link of docs/SCENE.md: writes the link files of request_json, a JSON object (docs/PLUGINS.md, Host link), and starts the app on them.
+ * The plate is RGB floats and each of the depth_layers layers premultiplied RGBA floats and depth floats in mm, as lensed_scene_set_plate and lensed_scene_set_depth_plate take them; null for none.
+ * out_link receives null on failure, with a sentence for the user in lensed_last_error; only Windows opens the app. */
+LensedStatus lensed_link_open(const char *request_json, const float *plate, uint32_t width, uint32_t height, const float *depth_rgba, const float *depth_mm, uint32_t depth_width, uint32_t depth_height, uint32_t depth_layers, LensedLink **out_link);
+
+/* Waits for the app's answer in a small modal window over owner_window (an HWND, or null), handling the calling thread's messages; out_answer receives a LENSED_LINK_ value. */
+LensedStatus lensed_link_wait(LensedLink *link, void *owner_window, int32_t *out_answer);
+
+/* Writes what an accepted answer sets on the host, one line per setting, "<name>\t<JSON value>" (docs/PLUGINS.md, Host link), and the rig file of an edited lens; "" for any other answer.
+ * dst may be null to ask for the length. */
+LensedStatus lensed_link_edits(LensedLink *link, char *dst, size_t capacity, size_t *out_len);
+
+/* Ends a link; its files stay, and null is ignored. */
+void lensed_link_close(LensedLink *link);
 
 #ifdef __cplusplus
 }

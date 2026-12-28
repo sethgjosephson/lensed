@@ -17,6 +17,9 @@ pub mod pool;
 pub mod registry;
 pub mod scene;
 pub mod stages;
+// The step file and the GPU log are files of a native process.
+#[cfg(not(target_family = "wasm"))]
+pub mod steps;
 pub mod timing;
 pub mod trace;
 pub mod wave;

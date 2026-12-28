@@ -377,6 +377,20 @@ fn engine_error(step: &str) -> String {
     format!("{step}: {}", cstr_to_string(lf::lensed_last_error()))
 }
 
+// Writes the engine's GPU log lines that no call has taken yet to the debug log.
+fn debug_log_gpu() {
+    let mut len = 0usize;
+    if crate::log_path().is_none() || unsafe { lf::lensed_gpu_log(std::ptr::null_mut(), 0, &mut len) } != lf::LENSED_OK || len == 0 {
+        return;
+    }
+    let mut text = vec![0u8; len + 1];
+    if unsafe { lf::lensed_gpu_log(text.as_mut_ptr() as *mut c_char, text.len(), &mut len) } == lf::LENSED_OK {
+        for line in String::from_utf8_lossy(&text[..len]).lines() {
+            debug_log(|| format!("GPU: {line}"));
+        }
+    }
+}
+
 // The failure of an engine call at a step, with the engine's message (Failure::engine).
 fn engine_failure(step: &str) -> Failure {
     Failure::engine(step, &cstr_to_string(lf::lensed_last_error()))
@@ -683,6 +697,7 @@ fn draw(
         let kernels = cstring(&format!("{}/kernels", g.resources));
         let options = lf::LensedEngineOptions { kernels_dir: if g.resources.is_empty() { std::ptr::null() } else { kernels.as_ptr() }, force_f16: 0 };
         s.engine = unsafe { lf::lensed_engine_create(&options) };
+        debug_log_gpu();
         if s.engine.is_null() {
             return Err(Failure::Error(engine_error("engine")));
         }
@@ -1073,6 +1088,7 @@ fn draw(
         layer_count: 1,
     };
     let status = unsafe { lf::lensed_render(e, &view) };
+    debug_log_gpu();
     if status == lf::LENSED_CANCELLED {
         return Err(Failure::Cancel);
     }

@@ -14,18 +14,23 @@ pub const GRID_PARAMS_BYTES: u64 = lensed_pack::uniforms::GRID_PARAMS_BYTES as u
 
 // The mesh table with ghost meshes (path above 0) scaled by the ghost pre-scale `k`: color and cap.
 // The cap of every mesh is also scaled by the specular share of the lens contamination screen (DustScreen::specular), which the iris mask multiplies into every path's image.
+// The mask holds that share at the auto focus wavelength, so the color and the cap of every mesh are also scaled by the share's ratio at the mesh's wavelength (DustScreen::spectral), and the paths lose at each wavelength the light the smudges, hazes, and ridges scatter there.
 pub fn meshes(s: &PackedScene, k: f32) -> Vec<u8> {
     let mut bytes = s.meshes.table.0.clone();
-    let specular = s.stages.dust.as_ref().and_then(|d| d.screen.as_ref()).map_or(1.0, |sc| sc.specular as f32);
-    if k != 1.0 || specular != 1.0 {
+    let screen = s.stages.dust.as_ref().and_then(|d| d.screen.as_ref());
+    let specular = screen.map_or(1.0, |sc| sc.specular as f32);
+    let spectral = screen.map_or(&[][..], |sc| &sc.spectral[..]);
+    if k != 1.0 || specular != 1.0 || !spectral.is_empty() {
         let w = words(&bytes);
         for m in 0..(bytes.len() / MESH_BYTES as usize) {
             let mesh = &mut bytes[m * 48..(m + 1) * 48];
             let ghost = w[m * 12 + 1] != 0;
-            if ghost && k != 1.0 {
-                scale_fields(mesh, 12, &[4, 5, 6], k);
+            let wave = spectral.get(w[m * 12 + 2] as usize).map_or(1.0, |&v| v as f32);
+            let light = if ghost { k * wave } else { wave };
+            if light != 1.0 {
+                scale_fields(mesh, 12, &[4, 5, 6], light);
             }
-            let cap = if ghost { k * specular } else { specular };
+            let cap = light * specular;
             if cap != 1.0 {
                 scale_fields(mesh, 12, &[7], cap);
             }

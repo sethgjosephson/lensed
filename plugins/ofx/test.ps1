@@ -82,6 +82,12 @@ $extra = $shipped | Where-Object { -not $tracked.ContainsKey(('lenses/' + $_.Ful
 if ($extra) { throw "the repository does not track $($extra.Count) of the bundle's lens files, the first $($extra[0].FullName)" }
 Write-Host "bundle lenses: $($shipped.Count) files, all tracked"
 
+Step 'Test host: Open in Lensed, with the test host as the app'
+$openapp = Join-Path $build 'openapp'
+if (Test-Path $openapp) { Remove-Item -Recurse -Force $openapp }
+New-Item -ItemType Directory -Force $openapp | Out-Null
+Run (Join-Path $cmakeDir 'lensed_ofx_testhost.exe') @('--openapp', $bundle, $openapp)
+
 Step 'Test host: two bright discs through the bundle'
 $dgauss = Join-Path $build 'discs_rig.json'
 # The disc rig is the Double Gauss with the ghost energy cull off, so ghosts of a source near the frame edge stay visible for the tracking case.

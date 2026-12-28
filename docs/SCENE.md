@@ -285,7 +285,7 @@ A host such as the Nuke node (`docs/NUKE.md`) opens the app on a link file, `<na
 
 | Field | Holds |
 | --- | --- |
-| `link.host` | the host, `"nuke"` |
+| `link.host` | the host: `"nuke"`, `"After Effects"`, or the label of an OpenFX host |
 | `link.node` | the node the scene came from, shown in the window title and the top bar |
 | `link.script`, `link.frame` | the host's script and the frame written to `inputs.plate` |
 | `link.manualPx` | the host's manual source in its plate's pixels: `on`, `x` from the left, `y` from the bottom, `sizePx` (radius), `brightness`, and the plate's `width` and `height` |

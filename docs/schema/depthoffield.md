@@ -130,7 +130,7 @@ The fill of the timing plate of `dof_fill.rs` (a disc, a bar, and thin lines ove
 | `lensed render` | `--depth-layer <file.exr>` once per layer, nearest first, with `--depth-channel`, `--depth`, `--depth-unit`, and `--depth-inverse`, read as Depth from `custom`. |
 | Desktop app | The Depth layers section of the sources pane with its Depth from dropdown (`docs/SCENE.md`, Depth from), read by the shell's native engine; the browser engine does not render the stage. An EXR plate with a depth channel fills the FG layer (Plate with depth). |
 | C ABI | `lensed_scene_set_depth_plate` (`docs/PLUGINS.md`). |
-| OpenFX plugin | The FG, MG, and BG clips with the FG depth, MG depth, and BG depth clips, whose first channel holds the depth, and the Depth unit and Inverse depth parameters. |
+| OpenFX plugin | The FG, MG, and BG clips with the FG depth, MG depth, and BG depth clips, whose first channel holds the depth, and the Depth unit and Inverse depth parameters of DoF > Depth. |
 | After Effects plugin | The layer it is applied to, with the Depth channel of the Depth layer as its depth, and the Depth unit and Inverse depth parameters (`docs/PLUGINS.md`, Depth layer). |
 | Nuke node | The Source input with the Depth input or the Source's `depth.Z` channel, or with Separate layers on the Layer1, Layer1_depth, and following inputs, wired to the plugin's depth clips (`docs/NUKE.md`, DoF tab). |
 

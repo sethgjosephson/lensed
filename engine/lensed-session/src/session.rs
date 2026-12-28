@@ -11,7 +11,7 @@ use lensed_core::scene_lights::{emitters_from_scene_lights, SceneLights};
 use lensed_core::sources::{from_entrance_pupil, merge_scene_sources};
 use lensed_core::track::{backward_extras, rotate, track_emitters, TrackState, TrackedEmitter};
 use lensed_core::{emitters_from_luminance, Emitter, ImageView, Rig, WorkingSpace};
-use lensed_gpu::gpu::{allowed_backends, parse_backends};
+use lensed_gpu::gpu::{allowed_backends, has_dxc, parse_backends};
 use lensed_gpu::registry::{self, Role};
 use lensed_gpu::{ghost_layer_name, DisplayFrame, Engine, EngineOptions, Gains, Image, LayerRequest, LayerSet, PackedScene, PerGhost, Stats, View};
 use lensed_pack::draft::{drafted, DraftSettings};
@@ -24,60 +24,124 @@ use std::sync::{Arc, Mutex};
 
 pub type Result<T> = std::result::Result<T, String>;
 
-// The backends tried in turn when neither LENSED_BACKEND nor WGPU_BACKEND is set: Vulkan (Metal on macOS) alone, and DirectX 12 where no adapter has it.
+// The backends tried in turn when neither LENSED_BACKEND nor WGPU_BACKEND is set: Vulkan (Metal on macOS) alone, and DirectX 12 where Vulkan gives no engine.
 // A wgpu instance starts every backend it is made with, not only the one it draws on, and each starts in the host's process.
 // DirectX 12 shares one device per adapter with the host: in After Effects, starting it beside the host's own interface crashed the host.
 // OpenGL opens a hidden window and a context, and leaves the calling thread with no current context, which a plugin host may be using.
 const DEFAULT_BACKENDS: &[&str] = if cfg!(windows) { &["vulkan", "dx12"] } else { &["vulkan,metal"] };
 
-// The start of the error of lensed_gpu::gpu::Gpu::create when no adapter has one of the backends.
-const NO_ADAPTER: &str = "no GPU adapter";
-
-// What `open` gives for the first of `lists` a GPU adapter has, or the error of the last one.
-// Any other error ends the search, since the adapter is there.
-fn on_first_backend<T>(lists: &[&str], mut open: impl FnMut(&str) -> Result<T>) -> Result<T> {
-    let mut last = Err(format!("{NO_ADAPTER}: no backend named"));
-    for list in lists {
-        last = open(list);
-        if !matches!(&last, Err(e) if e.contains(NO_ADAPTER)) {
-            return last;
-        }
+// The lists of `defaults` in the order this process tries them: the ones a process ended on during a GPU step (`crashed`, lensed_gpu::steps) after the others.
+// Without a DXC compiler (`dxc`) DirectX 12 cannot draw every rig and stays last.
+fn backend_order<'a>(defaults: &[&'a str], crashed: &[&str], dxc: bool) -> Vec<&'a str> {
+    let mut order = defaults.to_vec();
+    if dxc || !defaults.contains(&"dx12") {
+        order.sort_by_key(|list| crashed.contains(list));
     }
-    last
+    order
 }
 
-// An engine on the backends LENSED_BACKEND or WGPU_BACKEND names, and on the first of DEFAULT_BACKENDS the machine has when neither is set.
+// A backend list as an error message names it.
+fn backend_title(list: &str) -> &str {
+    match list {
+        "vulkan" => "Vulkan",
+        "dx12" => "DirectX 12",
+        other => other,
+    }
+}
+
+// What `open` gives for the first of `lists` it succeeds on, or an error holding the error of each; a panic of `open` counts as an error.
+// `failed` is told each error that another list is tried after.
+fn on_first_backend<T>(lists: &[&str], mut open: impl FnMut(&str) -> Result<T>, mut failed: impl FnMut(&str, &str)) -> Result<T> {
+    let mut errors: Vec<(&str, String)> = Vec::new();
+    for (i, list) in lists.iter().enumerate() {
+        let e = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open(list))) {
+            Ok(Ok(v)) => return Ok(v),
+            Ok(Err(e)) => e,
+            Err(p) => p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "unknown panic".into()),
+        };
+        if i + 1 < lists.len() {
+            failed(list, &e);
+        }
+        errors.push((list, e));
+    }
+    // An error that does not depend on the backend, such as a missing kernels folder, is given once.
+    match errors.first() {
+        None => Err("no GPU backend named".into()),
+        Some((_, first)) if errors.iter().all(|(_, e)| e == first) => Err(first.clone()),
+        Some(_) => Err(format!("no GPU backend works. {}", errors.iter().map(|(list, e)| format!("{}: {e}", backend_title(list))).collect::<Vec<_>>().join(". "))),
+    }
+}
+
+// An engine on the backends LENSED_BACKEND or WGPU_BACKEND names, and on the first of DEFAULT_BACKENDS that gives one when neither is set.
 fn new_engine(options: EngineOptions) -> Result<Engine> {
+    let steps = lensed_gpu::steps::process();
     let allowed = allowed_backends().map_err(|e| e.to_string())?;
     if !allowed.is_all() {
         return Engine::on_backends(options, Some(allowed)).map_err(|e| e.to_string());
     }
-    on_first_backend(DEFAULT_BACKENDS, |list| {
-        let backends = parse_backends(list).map_err(|e| e.to_string())?;
-        Engine::on_backends(options.clone(), Some(backends)).map_err(|e| e.to_string())
-    })
+    let crashed: Vec<&str> = steps.crashes().iter().map(|c| c.backend.as_str()).collect();
+    let order = backend_order(DEFAULT_BACKENDS, &crashed, has_dxc());
+    if order != DEFAULT_BACKENDS {
+        steps.set_reason(&format!("{} is tried after {}: an earlier process ended during a GPU step on it", backend_title(DEFAULT_BACKENDS[0]), backend_title(order[0])));
+    }
+    on_first_backend(
+        &order,
+        |list| {
+            let backends = parse_backends(list).map_err(|e| e.to_string())?;
+            Engine::on_backends(options.clone(), Some(backends)).map_err(|e| e.to_string())
+        },
+        |list, e| steps.set_reason(&format!("{} gave no engine: {e}", backend_title(list))),
+    )
 }
 
 #[cfg(test)]
 mod backend_tests {
     use super::*;
 
-    #[test]
-    fn the_second_backend_opens_only_without_an_adapter_for_the_first() {
-        let run = |answers: &[Result<u32>]| {
-            let mut tried = Vec::new();
-            let got = on_first_backend(&["vulkan", "dx12"], |list| {
+    // What on_first_backend gives when each list in turn answers with one of `answers`, and the lists it tried.
+    fn run(answers: &[Result<u32>]) -> (Result<u32>, Vec<String>, Vec<String>) {
+        let (mut tried, mut told) = (Vec::new(), Vec::new());
+        let got = on_first_backend(
+            &["vulkan", "dx12"],
+            |list| {
                 tried.push(list.to_string());
                 answers[tried.len() - 1].clone()
-            });
-            (got, tried)
-        };
-        let none = || Err("no GPU adapter on Backends(VULKAN): not found".to_string());
-        assert_eq!(run(&[Ok(1)]), (Ok(1), vec!["vulkan".into()]));
-        assert_eq!(run(&[none(), Ok(2)]), (Ok(2), vec!["vulkan".into(), "dx12".into()]));
-        let failed = Err("GPU device request failed: out of memory".to_string());
-        assert_eq!(run(std::slice::from_ref(&failed)), (failed, vec!["vulkan".into()]));
-        assert_eq!(run(&[none(), none()]).1.len(), 2);
+            },
+            |list, _| told.push(list.to_string()),
+        );
+        (got, tried, told)
+    }
+
+    #[test]
+    fn the_second_backend_opens_after_any_error_of_the_first() {
+        assert_eq!(run(&[Ok(1)]), (Ok(1), vec!["vulkan".into()], vec![]));
+        for e in ["no GPU adapter on Backends(VULKAN): not found", "GPU device request failed on Card: out of memory", "the kernels did not compile"] {
+            assert_eq!(run(&[Err(e.into()), Ok(2)]), (Ok(2), vec!["vulkan".into(), "dx12".into()], vec!["vulkan".into()]));
+        }
+    }
+
+    #[test]
+    fn two_failures_give_both_errors() {
+        let e = run(&[Err("device lost".into()), Err("no dxcompiler.dll".into())]).0.unwrap_err();
+        assert_eq!(e, "no GPU backend works. Vulkan: device lost. DirectX 12: no dxcompiler.dll");
+        assert_eq!(run(&[Err("no kernels".into()), Err("no kernels".into())]).0.unwrap_err(), "no kernels");
+    }
+
+    #[test]
+    fn a_panic_of_one_backend_opens_the_next() {
+        let open = |list: &str| if list == "vulkan" { panic!("wgpu: fault") } else { Ok(list.to_string()) };
+        assert_eq!(on_first_backend(&["vulkan", "dx12"], open, |_, e| assert_eq!(e, "wgpu: fault")), Ok("dx12".to_string()));
+    }
+
+    #[test]
+    fn the_backend_of_a_crash_is_tried_last() {
+        let both = ["vulkan", "dx12"];
+        assert_eq!(backend_order(&both, &[], true), both);
+        assert_eq!(backend_order(&both, &["vulkan"], true), ["dx12", "vulkan"]);
+        assert_eq!(backend_order(&both, &["vulkan"], false), both);
+        assert_eq!(backend_order(&both, &["dx12"], true), both);
+        assert_eq!(backend_order(&both, &["vulkan", "dx12"], true), both);
+        assert_eq!(backend_order(&["vulkan,metal"], &["vulkan,metal"], false), ["vulkan,metal"]);
     }
 
     #[test]
@@ -320,6 +384,30 @@ fn set_slot_budget(slot: &mut EngineSlot, setting: lensed_gpu::BudgetSetting) {
     }
 }
 
+// Empties a slot and then drops the engine it held: wgpu panics when a device it drops cannot finish its work, and the slot is empty also then.
+fn drop_slot_engine(slot: &mut EngineSlot) {
+    let engine = slot.engine.take();
+    slot.info.clear();
+    slot.epoch = next_epoch();
+    drop(engine);
+    #[cfg(test)]
+    tests_drop::panic_if_asked();
+}
+
+// Lets a test without a GPU make the drop of a slot's engine panic on its thread.
+#[cfg(test)]
+pub(crate) mod tests_drop {
+    thread_local! {
+        pub static PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub fn panic_if_asked() {
+        if PANICS.with(|p| p.get()) {
+            panic!("the engine's drop panicked");
+        }
+    }
+}
+
 // The next epoch of an engine slot, unique in the process, so an epoch a session recorded on one slot never matches another slot.
 fn next_epoch() -> u64 {
     static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -355,10 +443,7 @@ impl EngineHandle {
 
     // Drops the slot's engine; the next session that draws on it makes a new one and uploads its scene.
     pub fn drop_engine(&self) {
-        let mut slot = self.slot();
-        slot.engine = None;
-        slot.info.clear();
-        slot.epoch = next_epoch();
+        drop_slot_engine(&mut self.slot());
     }
 
     // Runs `f` on the slot's engine when it has one.
@@ -864,9 +949,7 @@ impl Session {
     pub fn with_engine<T>(&mut self, f: impl FnOnce(&mut Engine) -> Result<T>) -> Result<T> {
         let mut slot = self.shared.lock().unwrap_or_else(|p| p.into_inner());
         if slot.engine.as_ref().is_some_and(|e| e.gpu().is_lost()) {
-            slot.engine = None;
-            slot.info.clear();
-            slot.epoch = next_epoch();
+            drop_slot_engine(&mut slot);
         }
         if slot.engine.is_none() {
             let engine = new_engine(slot.options.clone())?;
@@ -905,11 +988,8 @@ impl Session {
 
     // Drops the GPU engine, for every session that shares it; the next call that draws makes a new one, and each session uploads its scene again.
     pub fn drop_engine(&mut self) {
-        let mut slot = self.shared.lock().unwrap_or_else(|p| p.into_inner());
-        slot.engine = None;
-        slot.info.clear();
-        slot.epoch = next_epoch();
         self.info = std::ffi::CString::default();
+        drop_slot_engine(&mut self.slot());
     }
 
     // The engine's counters and the names of its adapter and backend; makes the engine when there is none yet.

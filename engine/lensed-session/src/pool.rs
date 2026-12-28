@@ -53,6 +53,7 @@ pub struct Pool {
 }
 
 // One slot held by one render; dropping it returns the slot, and a drop while the thread panics also drops the slot's engine, which may be in any state.
+// A second panic that leaves a drop ends the process, so one raised while the engine is dropped is caught here and the first one reaches the host as its error.
 pub struct Lease<'a> {
     pool: &'a Pool,
     index: usize,
@@ -68,7 +69,7 @@ impl Lease<'_> {
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            self.handle.drop_engine();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle.drop_engine()));
         }
         let mut st = self.pool.lock();
         st.clock += 1;
@@ -159,7 +160,7 @@ impl Pool {
 
     // Renders `s` as session `id` on a slot of the pool.
     // The render runs inside out of memory and validation error scopes: when the GPU runs out of memory, the slot's engine and the engines of the free slots are dropped and the render runs once more, and a second failure is an error.
-    // A validation error not caused by running out of memory is raised as the panic the uncaptured error handler raises (lensed_gpu::engine panic_on_gpu_errors).
+    // Another error, of validation or of the backend, is raised as the panic the uncaptured error handler raises (lensed_gpu::engine panic_on_gpu_errors).
     pub fn render(&self, id: u64, s: &mut Session, view: &ViewSettings, cancelled: &dyn Fn() -> bool) -> crate::Result<()> {
         let lease = self.lease(id);
         // The slot takes the memory share of the session it renders for; a share it holds already changes nothing.
@@ -168,15 +169,16 @@ impl Pool {
         let mut tries = 0;
         loop {
             tries += 1;
-            // The engine is made outside the scopes, where an error raised while making it panics as before.
+            // The engine is made outside the scopes, where an error raised while making it is returned (lensed_gpu::Engine::on_backends).
             s.engine_stats()?;
             let gpu = lease.handle().gpu().ok_or("the engine pool lost its engine")?;
             let (out, caught) = gpu.catch_errors(|| s.render(view, cancelled));
+            let backend = gpu.adapter_info.backend.into();
             drop(gpu);
             match caught.out_of_memory {
                 None => {
-                    if let Some(v) = caught.validation {
-                        panic!("wgpu: {v}");
+                    if let Some(v) = caught.fault() {
+                        panic!("wgpu: {v}{}", lensed_gpu::gpu::fault_note(backend));
                     }
                     return out;
                 }
@@ -233,6 +235,22 @@ mod tests {
         assert!(pool.lease(1).handle().same(&ha));
         // A third owner takes the slot returned longest ago: owner 2's, since owner 1's was returned just now.
         assert!(pool.lease(3).handle().same(&hb));
+    }
+
+    // An engine whose drop panics while a render's panic unwinds does not end the process: the render's panic arrives, and the slot is free again.
+    #[test]
+    fn a_lease_dropped_by_a_panic_survives_a_panic_of_the_engine() {
+        let pool = Pool::new(None, false, 1);
+        let handle = pool.lease(1).handle().clone();
+        crate::session::tests_drop::PANICS.with(|p| p.set(true));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _lease = pool.lease(1);
+            panic!("wgpu: the render's error");
+        }));
+        crate::session::tests_drop::PANICS.with(|p| p.set(false));
+        assert_eq!(*caught.unwrap_err().downcast_ref::<&str>().unwrap(), "wgpu: the render's error");
+        assert!(pool.lease(2).handle().same(&handle), "the slot was not returned");
+        assert_eq!(pool.engines(), 0);
     }
 
     #[test]

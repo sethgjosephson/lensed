@@ -956,3 +956,32 @@ test('missed nodes of a pass table continue the stop UV of the traced nodes besi
     }
   }
 });
+
+test('specular and scattered light add up at every wavelength', () => {
+  const lambdas = wavelengthSamples(9);
+  const em = { dir: [0, 0, -1], distanceMm: 1e9, radiance: [1, 1, 1], angularRadius: 0.005, pixelCount: null };
+  const sourcesOf = (components, sides) => {
+    const r = defaultRig();
+    r.contamination.enabled = true;
+    for (const s of ['front', 'rear']) for (const c of components) r.contamination[s][c].enabled = sides.includes(s);
+    const rig = normalizeRig(r);
+    const model = contaminationModel(rig);
+    const fr = scatterFractions(rig, model, lambdas);
+    return { model, fr, src: contaminationSources(rig, model, [em], lambdas, fr) };
+  };
+  // A haze alone has no other component, so its color is the source's own energy.
+  const energy = sourcesOf(['haze'], ['front']).src.scatter[0].color[1];
+  assert.ok(energy > 0);
+  for (const [components, sides] of [[['smudge'], ['front']], [['smudge'], ['rear']], [['haze'], ['rear']], [['smudge', 'haze'], ['front', 'rear']]]) {
+    const { model, fr, src } = sourcesOf(components, sides);
+    assert.ok(fr.spectral[0] < 1 && fr.spectral[8] > 1, `${components}: the blue scatters more than the red`);
+    lambdas.forEach((lambda, w) => {
+      const specular = specularShare(model, fr.shares) * fr.spectral[w];
+      const scattered = src.scatter.reduce((a, s) => a + (s.color[1] / energy) * src.fractions[s.component * lambdas.length + w], 0);
+      const total = specular + scattered;
+      if (process.env.LEDGER) console.log(`${components} ${sides} ${lambda}: ${scattered.toFixed(6)}`);
+      // Light scattered twice, at most the square of the scattered share, is left out.
+      assert.ok(total <= 1 + 1e-4 && total >= 1 - (1 - specular) ** 2 - 1e-4, `${components} ${sides} at ${lambda} nm: ${total}`);
+    });
+  }
+});

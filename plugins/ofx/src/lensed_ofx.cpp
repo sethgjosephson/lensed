@@ -233,7 +233,7 @@ OfxStatus describe(OfxImageEffectHandle effect) {
     // Tracking reads the source at earlier frames to rebuild the tracker's history when a frame is rendered out of order (render), so a frame gives the same sources whatever order the host renders in.
     gProp->propSetInt(props, kOfxImageEffectPropTemporalClipAccess, 0, 1);
     gProp->propSetInt(props, kOfxImageEffectInstancePropSequentialRender, 0, 0);
-    // The overlay draws the tracked sources in the viewer, on and off the frame (overlayMain).
+    // The overlay draws the tracked sources in the viewer, on and off the frame, and the handles of Focus point and Position (overlayMain).
     gProp->propSetPointer(props, kOfxImageEffectPluginPropOverlayInteractV1, 0, (void *)overlayMain);
     gProp->propSetString(props, LENSED_OFX_PROP_OPENGL_RENDER_SUPPORTED, 0, "false");
     gProp->propSetString(props, LENSED_OFX_PROP_CUDA_RENDER_SUPPORTED, 0, "false");
@@ -265,6 +265,7 @@ OfxStatus destroyInstance(OfxImageEffectHandle effect) {
     void *p = nullptr;
     gProp->propGetPointer(props, kOfxPropInstanceData, 0, &p);
     gProp->propSetPointer(props, kOfxPropInstanceData, 0, nullptr);
+    if (p) (*static_cast<InstancePtr *>(p))->destroyed = true;
     // A render in flight holds its own reference, so the engine is destroyed after that render returns.
     delete static_cast<InstancePtr *>(p);
     return kOfxStatOK;
@@ -279,6 +280,7 @@ OfxStatus purgeCaches(OfxImageEffectHandle effect) {
     if (inst->engine && lensed_engine_release_gpu(inst->engine) != LENSED_OK) {
         lensed_engine_destroy(inst->engine);
         inst->engine = nullptr;
+        inst->held.valid = false;
         inst->depthSet = false;
         inst->rigPath.clear();
         inst->rigText.clear();

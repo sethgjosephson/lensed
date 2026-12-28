@@ -10,7 +10,7 @@ pub mod output;
 pub mod pool;
 pub mod session;
 
-pub use lensed_gpu::{BudgetSetting, HostKind, MemoryReport, Trim};
+pub use lensed_gpu::{steps, BudgetSetting, HostKind, MemoryReport, Trim};
 pub use color::Space;
 pub use document::DocumentOptions;
 pub use session::{

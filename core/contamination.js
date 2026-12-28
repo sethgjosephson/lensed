@@ -826,7 +826,37 @@ export function scatterFractions(rig, model, lambdas) {
   shares.pane = paneParticles(rig, model.geometry.efl).depth;
   const inner = innerParticles(rig);
   shares.inner = inner ? inner.depth : 0;
-  return { irisAreaUv: area, dust, smudge, haze, scratches, ridges, shares };
+  // Per wavelength, the specular share of the screen there over that at the auto focus wavelength (specularShare): the product over the smudges, the hazes, and the ridges, whose phase falls as 1 / lambda.
+  const spectral = lambdas.map((_, w) => {
+    let p = 1;
+    for (const [s, f] of [...shares.smudge.map((v, k) => [v, smudge[k].F]), ...shares.haze.map((v, k) => [v, haze[k].F]), ...shares.ridge.map((v, k) => [v, ridges[k].F])]) if (s > 0) p *= (1 - f[w]) / s;
+    return p;
+  });
+  return { irisAreaUv: area, dust, smudge, haze, scratches, ridges, spectral, shares };
+}
+
+// The factor per wavelength from a component's weight at the auto focus wavelength (the specular share of the other components) to its weight at each wavelength: fractions.spectral over the same ratio of the component's own specular share.
+// `share` is the component's own specular share at the auto focus wavelength and `F` its axial scattered fractions per wavelength; without F the share is the same at every wavelength.
+function spectralOthers(fractions, share, F) {
+  if (!F) return fractions.spectral;
+  return fractions.spectral.map((s, w) => (F[w] < 1 ? (s * share) / (1 - F[w]) : 0));
+}
+
+// fractions.spectral per color channel for a source of spectrum `spectrum`, its mean over the wavelengths weighted by the channel's weights times the source's unit power.
+function spectralColor(fractions, lambdas, spectrum) {
+  if (fractions.spectral.every((s) => s === 1)) return [1, 1, 1];
+  const weights = spectralRGBWeights(lambdas);
+  const unit = spectrum && spectrum !== 'smooth' ? spectrumUnitPower(spectrum, lambdas) : null;
+  return [0, 1, 2].map((c) => {
+    let sum = 0;
+    let total = 0;
+    fractions.spectral.forEach((s, w) => {
+      const k = weights[w][c] * (unit ? unit[w] : 1);
+      sum += k * s;
+      total += k;
+    });
+    return total > 0 ? sum / total : 1;
+  });
 }
 
 // What each component of the screen leaves in the image and lets through, over the axial iris at the auto focus wavelength, from the iris samples and area of scatterFractions and its dust fractions.
@@ -1329,7 +1359,8 @@ export function contaminationSources(rig, model, emitters, lambdas, fractions = 
       const z = model.hazes[k];
       const L = geo[ELEMENTS[z.element]].distanceMm;
       const w = (L * nm) / (Math.SQRT2 * Math.PI * z.correlationUm * 1e-3);
-      components.push(f.F);
+      const spectral = spectralOthers(fractions, sh.haze[k], f.F);
+      components.push(f.F.map((v, w) => v * spectral[w]));
       scatterDefs.push({ element: z.element, kind: SCATTER_GAUSSIAN, component: components.length - 1, axis: [1, 0], widthA: w, widthB: w, gain: weight(sh.haze[k]) });
     });
     // A smudge ridge piece diffracts as a scratch piece does, a streak perpendicular to it, from the part of it inside the source's beam.
@@ -1362,6 +1393,14 @@ export function contaminationSources(rig, model, emitters, lambdas, fractions = 
   const halos = [];
   const scatter = [];
   const glareScatter = [];
+  // Per definition with fractions of its source's own, the factor per wavelength of its component rows (spectralOthers).
+  const spectral = scatterDefs.map((d) => {
+    if (!d.source) return null;
+    const [kind, i] = d.source;
+    if (kind === 'smudge') return spectralOthers(fractions, sh.smudge[i], fractions.smudge[i].F);
+    if (kind === 'ridges') return spectralOthers(fractions, sh.ridge[i], fractions.ridges[i].F);
+    return spectralOthers(fractions, 1, null);
+  });
   const perSource = scatterDefs.some((d) => d.component < 0);
   // Component rows of the shared components (haze without per source patterns) weighted by a lamp spectrum, by `${component}|${spectrum}`.
   const lampComponents = new Map();
@@ -1384,6 +1423,8 @@ export function contaminationSources(rig, model, emitters, lambdas, fractions = 
       if (!lampComponents.has(key)) lampComponents.set(key, pushComponent(components[c]));
       return lampComponents.get(key);
     };
+    // The dust's scatter takes the other components' specular share per color channel, since its halo rows are RGB.
+    const tint = spectralColor(fractions, lambdas, spectrum);
     const source = patternSource(rig, em, efl, delivered, lambdas);
     const sourceOf = () => source;
     // This source's own scratch and smudge fractions, from its footprints on the two elements.
@@ -1404,7 +1445,7 @@ export function contaminationSources(rig, model, emitters, lambdas, fractions = 
         const weights = ownFractions().dust[e];
         if (!weights.some((w) => w > 0)) continue;
         const w = weight(dustOpen(sh, e) ** 2);
-        halos.push({ x: p.x, y: p.y, element: e, weights, spectrum, color: p.energy.map((v) => v * w), sigma: p.sigma });
+        halos.push({ x: p.x, y: p.y, element: e, weights, spectrum, color: p.energy.map((v, c) => v * w * tint[c]), sigma: p.sigma });
       }
       // The rear element's drops send the light they cover into their cone, and its dust the share `diffuse` of the light it blocks into a Lambertian lobe, both centered on the source's image (rearRows), at the axial covered fractions.
       const p = sourceOf(1);
@@ -1413,7 +1454,7 @@ export function contaminationSources(rig, model, emitters, lambdas, fractions = 
         const split = coveredSplit(sh, 1);
         const shares = [split[0], split[1] * rig.contamination.rear.dust.diffuse];
         rows.forEach((row, j) => {
-          if (row && shares[j] > 0) halos.push({ x: p.x, y: p.y, element: 1, weights: [], spectrum: 'smooth', fixed: row, color: p.color.map((v) => v * w * shares[j]), sigma: p.sigma });
+          if (row && shares[j] > 0) halos.push({ x: p.x, y: p.y, element: 1, weights: [], spectrum: 'smooth', fixed: row, color: p.color.map((v, c) => v * w * shares[j] * tint[c]), sigma: p.sigma });
         });
       }
     }
@@ -1435,14 +1476,14 @@ export function contaminationSources(rig, model, emitters, lambdas, fractions = 
       if (d.bins) {
         // One pattern per direction bin of the smudge's streaks, each across its own bin's direction.
         for (const bin of own.bins) {
-          const c = pushComponent(bin.F);
+          const c = pushComponent(Array.from(bin.F, (v, w) => v * spectral[k][w]));
           // A bin's streaks run over its whole width of directions, so it spreads over it rather than drawing one line.
           place(c, [Math.cos(bin.across), Math.sin(bin.across)], model.smudges[d.source[1]].wipeRadius > 0 ? spreadOf(Math.PI / WIPE_BINS) : 0);
         }
         return;
       }
       if (!own.F.some((v) => v > 0)) return;
-      place(pushComponent(own.F), d.axis);
+      place(pushComponent(Array.from(own.F, (v, w) => v * spectral[k][w])), d.axis);
     });
   }
   const waveCount = lambdas.length;
@@ -2424,7 +2465,8 @@ export function diskSection(rig, model, emitters, lambdas, cols, rows, fractions
   for (const em of emitters) {
     const e = emitterEnergy(rig, em, efl, emitterLayerColor(em, lambdas));
     if (!e) continue;
-    const color = e.map((v) => v * k);
+    const tint = spectralColor(fractions, lambdas, em.spectrum);
+    const color = e.map((v, c) => v * k * tint[c]);
     for (let c = 0; c < 3; c++) dust[c] += color[c];
     const hit = chiefRayImage(rig, em, AUTO_FOCUS_LAMBDA_NM);
     const l = Math.hypot(em.dir[0], em.dir[1], em.dir[2]);

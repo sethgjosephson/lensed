@@ -29,6 +29,7 @@ A user folder whose variable is not set (`APPDATA`, `HOME`) is skipped. Studio a
       scenes/*.lensedscene.json optional
   lenses/                       the user's own lenses ("My lenses"), user folder only
   thumbs/<v>/<hash>.webp        previews rendered on this machine, user folder only
+  edited/*.rig.json             lenses the OpenFX plugin took back from the app, user folder only
 ```
 
 - Names that start with a dot are skipped everywhere.

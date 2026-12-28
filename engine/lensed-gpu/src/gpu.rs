@@ -57,6 +57,19 @@ pub struct Gpu {
     made: std::sync::Arc<Made>,
     // Set by the device lost callback; shared by every Gpu on the device, and apart from `made` so the callback the device holds does not hold the device's own objects.
     lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    // What the step file says of this device (steps.rs), shared by every Gpu on it.
+    #[cfg(not(target_family = "wasm"))]
+    trail: std::sync::Arc<Trail>,
+}
+
+// The device as the step file names it, and which of its first uses are still to come.
+#[cfg(not(target_family = "wasm"))]
+struct Trail {
+    place: String,
+    // True while a pipeline was made and nothing was submitted after it: a driver may finish compiling a pipeline when it first runs.
+    untried: std::sync::atomic::AtomicBool,
+    // True once a buffer was read back.
+    read: std::sync::atomic::AtomicBool,
 }
 
 // Errors the GPU work of a closure raised, caught on its thread by error scopes instead of the uncaptured error handler (Gpu::catch_errors).
@@ -64,6 +77,20 @@ pub struct Gpu {
 pub struct Caught {
     pub out_of_memory: Option<String>,
     pub validation: Option<String>,
+    // An error of the backend or its shader compiler, such as a pipeline it could not compile.
+    pub internal: Option<String>,
+}
+
+impl Caught {
+    // The first error caught that is not running out of memory.
+    pub fn fault(&self) -> Option<&String> {
+        self.validation.as_ref().or(self.internal.as_ref())
+    }
+
+    // The first error caught.
+    pub fn any(&self) -> Option<&String> {
+        self.out_of_memory.as_ref().or(self.fault())
+    }
 }
 
 // Values made once per key and shared: the first caller of a key makes the value, later callers of that key get a clone of it.
@@ -132,6 +159,9 @@ struct Ledger {
     // The index of the last submission made through this Gpu, which a wait of this Gpu waits for instead of for every engine's work on a shared device.
     #[cfg(not(target_family = "wasm"))]
     last: std::sync::Mutex<Option<wgpu::SubmissionIndex>>,
+    // The step of the first submission after a pipeline was made, which ends when this Gpu has waited for its work.
+    #[cfg(not(target_family = "wasm"))]
+    trying: std::sync::Mutex<Option<crate::steps::Step>>,
     // Textures and buffers made through this Gpu, and their bytes, since it was made (Gpu::made_bytes).
     made: std::sync::atomic::AtomicU64,
     made_bytes: std::sync::atomic::AtomicU64,
@@ -281,6 +311,45 @@ pub fn parse_backends(list: &str) -> Result<wgpu::Backends, Error> {
     Ok(backends)
 }
 
+// The names of `backends` as LENSED_BACKEND takes them, comma separated.
+pub fn backend_names(backends: wgpu::Backends) -> String {
+    let named = [(wgpu::Backends::VULKAN, "vulkan"), (wgpu::Backends::DX12, "dx12"), (wgpu::Backends::METAL, "metal"), (wgpu::Backends::GL, "gl")];
+    named.iter().filter(|(b, _)| backends.contains(*b)).map(|(_, n)| *n).collect::<Vec<_>>().join(",")
+}
+
+// The error for an adapter that draws on the CPU, None for any other.
+pub fn refuse_software(info: &wgpu::AdapterInfo) -> Option<Error> {
+    (info.device_type == wgpu::DeviceType::Cpu)
+        .then(|| Error::new(format!("no GPU adapter on {}: {} is a software adapter, which draws on the CPU and is not used", backend_names(info.backend.into()), info.name)))
+}
+
+// The sentence an error on DirectX 12 ends with when there is no DXC compiler, "" otherwise.
+pub fn dxc_note(backend: wgpu::Backends) -> String {
+    dxc_note_of(backend, has_dxc())
+}
+
+// True when a compiler that compiles every kernel is there for DirectX 12, or WGPU_DX12_COMPILER chooses one.
+pub fn has_dxc() -> bool {
+    find_dxc().is_some() || std::env::var_os("WGPU_DX12_COMPILER").is_some()
+}
+
+// What an error of a draw on `backend` ends with: dxc_note, and why the process does not draw on its first backend.
+pub fn fault_note(backend: wgpu::Backends) -> String {
+    #[cfg(not(target_family = "wasm"))]
+    let reason = crate::steps::process().reason().map_or(String::new(), |r| format!("; {r}"));
+    #[cfg(target_family = "wasm")]
+    let reason = "";
+    format!("{}{reason}", dxc_note(backend))
+}
+
+fn dxc_note_of(backend: wgpu::Backends, chosen: bool) -> String {
+    if cfg!(windows) && backend == wgpu::Backends::DX12 && !chosen {
+        "; no dxcompiler.dll was found in LENSED_DXC, on PATH, or in a Windows SDK, and DirectX 12 cannot compile response.wgsl without it".into()
+    } else {
+        String::new()
+    }
+}
+
 // An instance on `backends`, with the DXC compiler for DirectX 12 when it is found and WGPU_DX12_COMPILER does not choose a compiler.
 // FXC, the DirectX 12 default, cannot compile response.wgsl.
 fn instance(backends: wgpu::Backends) -> wgpu::Instance {
@@ -301,14 +370,14 @@ pub fn allowed_backends() -> Result<wgpu::Backends, Error> {
     Ok(env_backends()?.or_else(wgpu::Backends::from_env).unwrap_or(wgpu::Backends::all()))
 }
 
-// Each of Vulkan, DirectX 12, and Metal that is allowed and has an adapter on this machine, for tests that run on every backend.
+// Each of Vulkan, DirectX 12, and Metal that is allowed and has an adapter on this machine that is not a software one, for tests that run on every backend.
 pub fn available_backends() -> Result<Vec<wgpu::Backends>, Error> {
     let allowed = allowed_backends()?;
     #[allow(unused_mut)]
     let mut found = Vec::new();
     for b in [wgpu::Backends::VULKAN, wgpu::Backends::DX12, wgpu::Backends::METAL] {
         #[cfg(not(target_family = "wasm"))]
-        if allowed.contains(b) && !pollster::block_on(instance(b).enumerate_adapters(b)).is_empty() {
+        if allowed.contains(b) && pollster::block_on(instance(b).enumerate_adapters(b)).iter().any(|a| refuse_software(&a.get_info()).is_none()) {
             found.push(b);
         }
         #[cfg(target_family = "wasm")]
@@ -356,11 +425,19 @@ impl Gpu {
             Some(b) => b,
             None => allowed_backends()?,
         };
+        #[cfg(not(target_family = "wasm"))]
+        let step = crate::steps::process().begin("adapter request", &crate::steps::place(&backend_names(backends), None));
         let instance = instance(backends);
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })
             .await
-            .map_err(|e| Error::new(format!("no GPU adapter on {backends:?}: {e}")))?;
+            .map_err(|e| Error::new(format!("no GPU adapter on {backends:?}: {e}{}", dxc_note(backends))))?;
+        let adapter_info = adapter.get_info();
+        // A browser chooses its adapter itself.
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(e) = refuse_software(&adapter_info) {
+            return Err(e);
+        }
         let float32_blendable = !options.force_f16 && adapter.features().contains(wgpu::Features::FLOAT32_BLENDABLE);
         let mut features = if float32_blendable { wgpu::Features::FLOAT32_BLENDABLE } else { wgpu::Features::empty() };
         let stamps = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
@@ -369,6 +446,13 @@ impl Gpu {
             features |= stamps;
         }
         let limits = adapter.limits();
+        #[cfg(not(target_family = "wasm"))]
+        let place = crate::steps::place(&backend_names(adapter_info.backend.into()), Some(&adapter_info));
+        #[cfg(not(target_family = "wasm"))]
+        let step = {
+            drop(step);
+            crate::steps::process().begin("device creation", &place)
+        };
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("lensed"),
@@ -380,7 +464,9 @@ impl Gpu {
                 trace: wgpu::Trace::Off,
             })
             .await
-            .map_err(|e| Error::new(format!("GPU device request failed: {e}")))?;
+            .map_err(|e| Error::new(format!("GPU device request failed on {}: {e}", adapter_info.name)))?;
+        #[cfg(not(target_family = "wasm"))]
+        drop(step);
         let (layer_format, ghost_pre_scale) =
             if float32_blendable { (wgpu::TextureFormat::Rgba32Float, 1.0) } else { (wgpu::TextureFormat::Rgba16Float, FP16_GHOST_PRESCALE) };
         let lost = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -390,7 +476,7 @@ impl Gpu {
             device.set_device_lost_callback(move |_, _| flag.store(true, std::sync::atomic::Ordering::Release));
         }
         Ok(Gpu {
-            adapter_info: adapter.get_info(),
+            adapter_info,
             instance,
             adapter,
             device,
@@ -403,6 +489,8 @@ impl Gpu {
             ledger: Ledger::default(),
             made: Default::default(),
             lost,
+            #[cfg(not(target_family = "wasm"))]
+            trail: std::sync::Arc::new(Trail { place, untried: true.into(), read: false.into() }),
         })
     }
 
@@ -421,16 +509,38 @@ impl Gpu {
         self.lost.store(true, std::sync::atomic::Ordering::Release);
     }
 
-    // Runs `f` with an out of memory and a validation error scope pushed on this thread, and returns what `f` returned with the first error each scope caught.
+    // Runs `f` as the step `what` of the step file (steps.rs), which names it when the driver ends the process.
+    #[cfg(not(target_family = "wasm"))]
+    fn step<T>(&self, what: &str, f: impl FnOnce() -> T) -> T {
+        let _step = crate::steps::process().begin(what, &self.trail.place);
+        f()
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn step<T>(&self, _what: &str, f: impl FnOnce() -> T) -> T {
+        f()
+    }
+
+    // As step for making a pipeline, whose first run the next submission is.
+    fn pipeline_step<T>(&self, what: &str, f: impl FnOnce() -> T) -> T {
+        let made = self.step(what, f);
+        #[cfg(not(target_family = "wasm"))]
+        self.trail.untried.store(true, std::sync::atomic::Ordering::Release);
+        made
+    }
+
+    // Runs `f` with an out of memory, a validation, and an internal error scope pushed on this thread, and returns what `f` returned with the first error each scope caught.
     // Errors raised on other threads are not caught: wgpu keeps error scopes per thread.
     #[cfg(not(target_family = "wasm"))]
     pub fn catch_errors<T>(&self, f: impl FnOnce() -> T) -> (T, Caught) {
         let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let out = f();
+        let i = pollster::block_on(internal.pop());
         let v = pollster::block_on(validation.pop());
         let o = pollster::block_on(oom.pop());
-        (out, Caught { out_of_memory: o.map(|e| e.to_string()), validation: v.map(|e| e.to_string()) })
+        (out, Caught { out_of_memory: o.map(|e| e.to_string()), validation: v.map(|e| e.to_string()), internal: i.map(|e| e.to_string()) })
     }
 
     // A Gpu on the same device with a ledger of its own, for one engine of the several that share a device.
@@ -449,6 +559,8 @@ impl Gpu {
             ledger: Ledger::default(),
             made: self.made.clone(),
             lost: self.lost.clone(),
+            #[cfg(not(target_family = "wasm"))]
+            trail: self.trail.clone(),
         }
     }
 
@@ -494,6 +606,13 @@ impl Gpu {
 
     // Submits command buffers to the queue and records the submission for the waits of this Gpu, releasing nothing.
     pub fn queue_submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(&self, buffers: I) -> wgpu::SubmissionIndex {
+        #[cfg(not(target_family = "wasm"))]
+        if self.trail.untried.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            let mut trying = self.ledger.trying.lock().unwrap_or_else(|e| e.into_inner());
+            if trying.is_none() {
+                *trying = Some(crate::steps::process().begin("first submission after a pipeline was made", &self.trail.place));
+            }
+        }
         let index = self.queue.submit(buffers);
         #[cfg(not(target_family = "wasm"))]
         {
@@ -511,7 +630,10 @@ impl Gpu {
         let index = self.ledger.last.lock().unwrap_or_else(|e| e.into_inner()).clone();
         #[cfg(target_family = "wasm")]
         let index = None;
-        self.device.poll(wgpu::PollType::Wait { submission_index: index, timeout: None }).map(|_| ()).map_err(|e| Error::new(format!("GPU wait failed: {e}")))
+        self.device.poll(wgpu::PollType::Wait { submission_index: index, timeout: None }).map_err(|e| Error::new(format!("GPU wait failed: {e}")))?;
+        #[cfg(not(target_family = "wasm"))]
+        drop(self.ledger.trying.lock().unwrap_or_else(|e| e.into_inner()).take());
+        Ok(())
     }
 
     // Destroys every texture and buffer made through this Gpu that was not released, and what was retired; natively the ledger holds none, and only the retired ones are destroyed.
@@ -710,6 +832,8 @@ impl Gpu {
     pub async fn map_wait(&self, buffer: &wgpu::Buffer, size: u64) -> Result<(), Error> {
         #[cfg(not(target_family = "wasm"))]
         {
+            let first = !self.trail.read.swap(true, std::sync::atomic::Ordering::AcqRel);
+            let _step = first.then(|| crate::steps::process().begin("first readback", &self.trail.place));
             let (tx, rx) = std::sync::mpsc::channel();
             buffer.map_async(wgpu::MapMode::Read, 0..size, move |r| {
                 let _ = tx.send(r);
@@ -794,7 +918,9 @@ impl Gpu {
     // The shader module of `code`, compiled once per device.
     pub fn module(&self, label: &str, code: &str) -> wgpu::ShaderModule {
         self.made.modules.get((label.to_string(), code.to_string()), || {
-            self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(code.into()) })
+            self.step(&format!("shader module {label}"), || {
+                self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(code.into()) })
+            })
         })
     }
 
@@ -820,13 +946,15 @@ impl Gpu {
     // The compute pipeline of `entry` of `module`, compiled once per device.
     pub fn compute(&self, label: &str, layout: Option<&wgpu::PipelineLayout>, module: &wgpu::ShaderModule, entry: &str) -> wgpu::ComputePipeline {
         self.made.computes.get((label.to_string(), layout.cloned(), module.clone(), entry.to_string()), || {
-            self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout,
-                module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
+            self.pipeline_step(&format!("compute pipeline {label}"), || {
+                self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(label),
+                    layout,
+                    module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
             })
         })
     }
@@ -844,7 +972,7 @@ impl Gpu {
             desc.topology,
             desc.constants.iter().map(|(name, v)| (name.to_string(), v.to_bits())).collect(),
         );
-        self.made.renders.get(key, || self.make_render(&desc))
+        self.made.renders.get(key, || self.pipeline_step(&format!("render pipeline {}", desc.label), || self.make_render(&desc)))
     }
 
     fn make_render(&self, desc: &RenderDesc) -> wgpu::RenderPipeline {
@@ -1119,4 +1247,38 @@ pub fn scale_fields(bytes: &mut [u8], stride: usize, fields: &[usize], k: f32) {
 
 pub fn f32s(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+
+    fn info(device_type: wgpu::DeviceType, name: &str) -> wgpu::AdapterInfo {
+        let mut i = wgpu::AdapterInfo::new(device_type, wgpu::Backend::Dx12);
+        i.name = name.into();
+        i
+    }
+
+    #[test]
+    fn a_software_adapter_is_refused_by_name() {
+        let e = refuse_software(&info(wgpu::DeviceType::Cpu, "Microsoft Basic Render Driver")).unwrap().0;
+        assert!(e.contains("Microsoft Basic Render Driver is a software adapter") && e.contains("dx12"), "{e}");
+        for t in [wgpu::DeviceType::DiscreteGpu, wgpu::DeviceType::IntegratedGpu, wgpu::DeviceType::VirtualGpu, wgpu::DeviceType::Other] {
+            assert!(refuse_software(&info(t, "Card")).is_none());
+        }
+    }
+
+    #[test]
+    fn backend_names_read_back() {
+        for names in ["vulkan", "dx12", "vulkan,metal"] {
+            assert_eq!(backend_names(parse_backends(names).unwrap()), names);
+        }
+    }
+
+    #[test]
+    fn a_missing_shader_compiler_is_named_on_directx_alone() {
+        assert_eq!(dxc_note_of(wgpu::Backends::DX12, false).contains("dxcompiler.dll"), cfg!(windows));
+        assert_eq!(dxc_note_of(wgpu::Backends::DX12, true), "");
+        assert_eq!(dxc_note_of(wgpu::Backends::VULKAN, false), "");
+    }
 }

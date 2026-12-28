@@ -6,7 +6,9 @@
 // lensed_ofx_testhost --many <bundle dir> <instances> <width> <height> <rig files> <out dir> renders many instances, one plate each, and records times and memory (many).
 // lensed_ofx_testhost --job <bundle dir> <job file> runs the directives of a job file on one instance: the source, the depth layer clips, parameters, and renders written to raw files (job).
 // lensed_ofx_testhost --placement <bundle dir> checks the placement of the default positions without rendering (placement).
+// lensed_ofx_testhost --handles <bundle dir> checks the viewer handles of Focus point and Position with pen actions, without rendering (handleChecks).
 // lensed_ofx_testhost --mechanism <bundle dir> <scratch dir> checks the iris mechanism of a project saved before 0.1.2 without rendering (mechanismChecks).
+// lensed_ofx_testhost --openapp <bundle dir> <scratch dir> checks the Open in Lensed button without rendering, on Windows (openAppChecks); it starts itself as the app, with --link <link file>.
 
 #include <algorithm>
 #include <array>
@@ -37,6 +39,7 @@
 
 #include "ofxCore.h"
 #include "ofxImageEffect.h"
+#include "ofxInteract.h"
 #include "ofxMemory.h"
 #include "ofxMessage.h"
 #include "ofxParam.h"
@@ -228,6 +231,9 @@ struct ParamSet {
     std::vector<std::string> order;
 };
 
+// Whether the host says it has an overlay handle of its own for 2D parameters.
+bool gHostHandles = false;
+
 OfxStatus paramDefine(OfxParamSetHandle set, const char *type, const char *name, OfxPropertySetHandle *props) {
     ParamSet *s = reinterpret_cast<ParamSet *>(set);
     if (s->params.count(name)) return kOfxStatErrExists;
@@ -235,6 +241,7 @@ OfxStatus paramDefine(OfxParamSetHandle set, const char *type, const char *name,
     p->type = type;
     p->props.at(kOfxParamPropType, Prop::String).s = {type};
     p->props.at(kOfxPropName, Prop::String).s = {name};
+    if (gHostHandles && !std::strcmp(type, kOfxParamTypeDouble2D)) p->props.at(kOfxParamPropHasHostOverlayHandle, Prop::Int).i = {1};
     if (props) *props = handleOf(&p->props);
     s->order.push_back(name);
     s->params[name] = std::move(p);
@@ -344,6 +351,41 @@ OfxStatus paramSetValue(OfxParamHandle h, ...) {
     return kOfxStatOK;
 }
 
+// Sets a key of a double parameter.
+OfxStatus paramSetValueAtTime(OfxParamHandle h, OfxTime time, ...) {
+    Param *p = reinterpret_cast<Param *>(h);
+    const int count = p->type == kOfxParamTypeDouble ? 1 : p->type == kOfxParamTypeDouble2D ? 2 : p->type == kOfxParamTypeRGB || p->type == kOfxParamTypeDouble3D ? 3 : 0;
+    if (!count) return kOfxStatErrUnsupported;
+    std::array<double, 3> v = {0.0, 0.0, 0.0};
+    va_list ap;
+    va_start(ap, time);
+    for (int k = 0; k < count; k++) v[k] = va_arg(ap, double);
+    va_end(ap);
+    p->keys[time] = v;
+    return kOfxStatOK;
+}
+
+OfxStatus paramGetNumKeys(OfxParamHandle h, unsigned int *count) {
+    *count = (unsigned int)reinterpret_cast<Param *>(h)->keys.size();
+    return kOfxStatOK;
+}
+
+// The undo blocks opened and still open, and the label of the last one.
+int gEditBlocks = 0, gOpenEdits = 0;
+std::string gEditLabel;
+
+OfxStatus paramEditBegin(OfxParamSetHandle, const char *name) {
+    gEditBlocks++;
+    gOpenEdits++;
+    gEditLabel = name ? name : "";
+    return kOfxStatOK;
+}
+
+OfxStatus paramEditEnd(OfxParamSetHandle) {
+    gOpenEdits--;
+    return kOfxStatOK;
+}
+
 OfxStatus paramUnsupported() {
     return kOfxStatErrUnsupported;
 }
@@ -358,6 +400,10 @@ OfxParameterSuiteV1 makeParameterSuite() {
     s.paramGetValue = paramGetValue;
     s.paramGetValueAtTime = paramGetValueAtTime;
     s.paramSetValue = paramSetValue;
+    s.paramSetValueAtTime = paramSetValueAtTime;
+    s.paramGetNumKeys = paramGetNumKeys;
+    s.paramEditBegin = paramEditBegin;
+    s.paramEditEnd = paramEditEnd;
     return s;
 }
 
@@ -527,6 +573,25 @@ OfxStatus clearPersistentMessage(void *) {
 OfxMessageSuiteV1 gMessageSuite = {message};
 OfxMessageSuiteV2 gMessageSuite2 = {message, message, clearPersistentMessage};
 
+// ---- Interacts ----
+
+// An overlay interact, whose handle points at its properties, and the redraws asked for.
+int gRedraws = 0;
+
+OfxStatus interactSwapBuffers(OfxInteractHandle) {
+    return kOfxStatOK;
+}
+OfxStatus interactRedraw(OfxInteractHandle) {
+    gRedraws++;
+    return kOfxStatOK;
+}
+OfxStatus interactGetPropertySet(OfxInteractHandle h, OfxPropertySetHandle *props) {
+    *props = reinterpret_cast<OfxPropertySetHandle>(h);
+    return kOfxStatOK;
+}
+
+OfxInteractSuiteV1 gInteractSuite = {interactSwapBuffers, interactRedraw, interactGetPropertySet};
+
 // ---- Host ----
 
 PropSet gHostProps;
@@ -537,6 +602,7 @@ const void *fetchSuite(OfxPropertySetHandle, const char *name, int version) {
     if (!std::strcmp(name, kOfxParameterSuite) && version == 1) return &gParameterSuite;
     if (!std::strcmp(name, kOfxMessageSuite) && version == 1) return &gMessageSuite;
     if (!std::strcmp(name, kOfxMessageSuite) && version == 2) return &gMessageSuite2;
+    if (!std::strcmp(name, kOfxInteractSuite) && version == 1) return &gInteractSuite;
     return nullptr;
 }
 
@@ -778,11 +844,297 @@ void placementChecks(Plugin &plugin, Effect &desc) {
     gInstance = previous;
 }
 
-// Placement mode: lensed_ofx_testhost --placement <bundle dir>
-// Loads and describes the plugin and runs placementChecks; it renders nothing.
-int placement(const std::vector<std::string> &argv) {
+// Checks the viewer handles of Focus point and Position by sending pen actions to the overlay of instances it never renders.
+void handleChecks(Plugin &plugin, Effect &desc) {
+    const Prop *entry = desc.props.find(kOfxImageEffectPluginPropOverlayInteractV1);
+    expect(entry && !entry->p.empty() && entry->p[0], "the plugin declares an overlay");
+    if (!entry || entry->p.empty() || !entry->p[0]) return;
+    using OverlayMain = OfxStatus (*)(const char *, const void *, OfxPropertySetHandle, OfxPropertySetHandle);
+    const OverlayMain overlay = reinterpret_cast<OverlayMain>(entry->p[0]);
+    Effect *previous = gInstance;
+
+    // One instance in a viewer: the time, the canonical size of a screen pixel, and the render scale its actions carry.
+    struct View {
+        Plugin &plugin;
+        OverlayMain overlay;
+        Effect e;
+        PropSet interact;
+        double time = 0.0, scale[2] = {1.0, 1.0}, renderScale[2] = {1.0, 1.0};
+        // Whether the actions name the effect and the pixel scale, or leave them to the interact's properties.
+        bool argsNameEffect = true;
+        View(Plugin &p, OverlayMain o, Effect &from) : plugin(p), overlay(o) {
+            gInstance = &e;
+            instantiate(from, e);
+            e.props.at(kOfxImageEffectPropProjectSize, Prop::Double).d = {1920.0, 1080.0};
+            e.props.at(kOfxImageEffectPropProjectOffset, Prop::Double).d = {0.0, 0.0};
+            expect(plugin.call(kOfxActionCreateInstance, &e) == kOfxStatOK, "create an instance with a viewer");
+            interact.at(kOfxPropEffectInstance, Prop::Pointer).p = {&e};
+            overlay(kOfxActionCreateInstance, &interact, nullptr, nullptr);
+            paramOf(e, "light")->i = 0;
+        }
+        ~View() {
+            overlay(kOfxActionDestroyInstance, &interact, nullptr, nullptr);
+            expect(plugin.call(kOfxActionDestroyInstance, &e) == kOfxStatOK, "destroy the instance with a viewer");
+        }
+        // Sends an action, with the pen at (x, y) canonical for a pen action.
+        OfxStatus send(const char *action, double x = 0.0, double y = 0.0, bool pen = true) {
+            PropSet in;
+            PropSet &host = argsNameEffect ? in : interact;
+            if (argsNameEffect) in.at(kOfxPropEffectInstance, Prop::Pointer).p = {&e};
+            host.at(kOfxInteractPropPixelScale, Prop::Double).d = {scale[0], scale[1]};
+            in.at(kOfxPropTime, Prop::Double).d = {time};
+            in.at(kOfxImageEffectPropRenderScale, Prop::Double).d = {renderScale[0], renderScale[1]};
+            if (pen) {
+                in.at(kOfxInteractPropPenPosition, Prop::Double).d = {x, y};
+                in.at(kOfxInteractPropPenViewportPosition, Prop::Int).i = {(int)(x / scale[0]), (int)(y / scale[1])};
+                in.at(kOfxInteractPropPenPressure, Prop::Double).d = {1.0};
+            }
+            return overlay(action, &interact, handleOf(&in), nullptr);
+        }
+        // Presses at (x, y), moves by (dx, dy) in two steps, and releases; true when the overlay takes every action.
+        bool drag(double x, double y, double dx, double dy) {
+            const bool down = send(kOfxInteractActionPenDown, x, y) == kOfxStatOK;
+            const bool half = send(kOfxInteractActionPenMotion, x + 0.5 * dx, y + 0.5 * dy) == kOfxStatOK;
+            const bool whole = send(kOfxInteractActionPenMotion, x + dx, y + dy) == kOfxStatOK;
+            const bool up = send(kOfxInteractActionPenUp, x + dx, y + dy) == kOfxStatOK;
+            return down && half && whole && up;
+        }
+        bool at(const char *name, double x, double y) {
+            const Param *p = paramOf(e, name);
+            const bool ok = std::fabs(p->d - x) <= 1e-9 * 1920.0 && std::fabs(p->d2 - y) <= 1e-9 * 1920.0;
+            if (!ok) std::printf("     %s at %.17g, %.17g, not %.17g, %.17g\n", name, p->d, p->d2, x, y);
+            return ok;
+        }
+        void set(const char *name, double x, double y) {
+            paramOf(e, name)->d = x;
+            paramOf(e, name)->d2 = y;
+        }
+    };
+    const int point = choiceIndex(desc, "focusFrom", "Point");
+
+    // Focus point in each Focus from mode.
+    {
+        View v(plugin, overlay, desc);
+        for (const char *mode : {"Rig", "Distance", "Depth"}) {
+            paramOf(v.e, "focusFrom")->i = choiceIndex(v.e, "focusFrom", mode);
+            const int blocks = gEditBlocks;
+            expect(v.send(kOfxInteractActionPenDown, 960.0, 540.0) == kOfxStatReplyDefault && v.send(kOfxInteractActionPenMotion, 970.0, 540.0) == kOfxStatReplyDefault &&
+                       v.send(kOfxInteractActionPenUp, 970.0, 540.0) == kOfxStatReplyDefault && v.at("focusPoint", 960.0, 540.0) && gEditBlocks == blocks,
+                   std::string("Focus from ") + mode + " leaves the pen to the host");
+            expect(v.send(kOfxInteractActionDraw, 0, 0, false) == kOfxStatReplyDefault, std::string("Focus from ") + mode + " draws no handle");
+        }
+        paramOf(v.e, "focusFrom")->i = point;
+#ifdef _WIN32
+        // OpenGL calls with no current context do nothing on Windows, so the draw runs without a GPU.
+        expect(v.send(kOfxInteractActionDraw, 0, 0, false) == kOfxStatOK, "Focus from Point draws the handle");
+#endif
+        const int blocks = gEditBlocks, redraws = gRedraws;
+        expect(v.send(kOfxInteractActionPenMotion, 960.0, 540.0) == kOfxStatReplyDefault, "the pen moving over a handle while up is left to the host");
+        expect(v.send(kOfxInteractActionPenDown, 963.0, 536.0) == kOfxStatOK, "a pen down near Focus point takes it");
+        expect(v.send(kOfxInteractActionPenMotion, 1063.0, 486.0) == kOfxStatOK && v.at("focusPoint", 960.0, 540.0) && gRedraws > redraws, "a drag redraws the handle and sets no value before the pen is up");
+        expect(v.send(kOfxInteractActionPenUp, 1163.0, 436.0) == kOfxStatOK && v.at("focusPoint", 1160.0, 440.0), "the pen up sets Focus point, keeping the pen's offset from it");
+        expect(gEditBlocks == blocks + 1 && gOpenEdits == 0 && gEditLabel == "Focus point", "a drag is one undo step");
+        expect(paramOf(v.e, "focusPoint")->keys.empty(), "a drag of a position without keys sets no key");
+        expect(v.send(kOfxInteractActionPenMotion, 100.0, 100.0) == kOfxStatReplyDefault && v.send(kOfxInteractActionPenUp, 100.0, 100.0) == kOfxStatReplyDefault && v.at("focusPoint", 1160.0, 440.0),
+               "the pen is the host's again after the pen up");
+        expect(v.send(kOfxInteractActionPenDown, 1162.0, 440.0) == kOfxStatOK && v.send(kOfxInteractActionPenUp, 1162.0, 440.0) == kOfxStatOK && v.at("focusPoint", 1160.0, 440.0) && gEditBlocks == blocks + 1,
+               "a click on the handle changes nothing");
+        expect(v.send(kOfxInteractActionPenDown, 1160.0, 440.0) == kOfxStatOK && v.send(kOfxInteractActionPenMotion, 1200.0, 400.0) == kOfxStatOK, "drag, then lose focus");
+        v.send(kOfxInteractActionLoseFocus, 0, 0, false);
+        expect(v.at("focusPoint", 1200.0, 400.0) && gOpenEdits == 0, "losing the focus ends the drag where the pen last was");
+    }
+    // The pick radius is 10 screen pixels at any zoom.
+    for (const double zoom : {0.25, 1.0, 4.0}) {
+        View v(plugin, overlay, desc);
+        paramOf(v.e, "focusFrom")->i = point;
+        v.scale[0] = v.scale[1] = zoom;
+        const std::string at = " with a screen pixel of " + std::to_string(zoom) + " canonical units";
+        expect(!v.drag(960.0 + 11.0 * zoom, 540.0, 50.0, 0.0) && v.at("focusPoint", 960.0, 540.0), "a pen down 11 screen pixels away misses" + at);
+        expect(v.drag(960.0, 540.0 - 9.0 * zoom, 50.0, 20.0) && v.at("focusPoint", 1010.0, 560.0), "a pen down 9 screen pixels away takes the handle" + at);
+    }
+    // Position shows while Add manual source is on, whatever Focus from is.
+    {
+        View v(plugin, overlay, desc);
+        v.set("lightPosition", 300.0, 200.0);
+        expect(!v.drag(300.0, 200.0, 40.0, 30.0) && v.at("lightPosition", 300.0, 200.0), "with Add manual source off Position has no handle");
+        paramOf(v.e, "light")->i = 1;
+        expect(v.drag(300.0, 200.0, 40.0, 30.0) && v.at("lightPosition", 340.0, 230.0) && gEditLabel == "Position", "with Add manual source on a drag sets Position");
+        // Past the frame's edge.
+        expect(v.drag(340.0, 230.0, -500.0, 0.0) && v.at("lightPosition", -160.0, 230.0), "a drag sets Position past the frame's edge");
+        // The nearer of two handles, and Focus point of two at the same place.
+        paramOf(v.e, "focusFrom")->i = point;
+        v.set("lightPosition", 966.0, 540.0);
+        expect(v.drag(965.0, 540.0, 100.0, 0.0) && v.at("lightPosition", 1066.0, 540.0) && v.at("focusPoint", 960.0, 540.0), "the nearer of two handles is taken");
+        v.set("lightPosition", 960.0, 540.0);
+        expect(v.drag(960.0, 540.0, 100.0, 0.0) && v.at("lightPosition", 960.0, 540.0) && v.at("focusPoint", 1060.0, 540.0), "of two handles at one place Focus point is taken");
+    }
+    // A position with keys gets a key at the time of the drag, and its other keys stay.
+    {
+        View v(plugin, overlay, desc);
+        paramOf(v.e, "focusFrom")->i = point;
+        Param *p = paramOf(v.e, "focusPoint");
+        p->keys[0.0] = {100.0, 100.0, 0.0};
+        p->keys[10.0] = {300.0, 200.0, 0.0};
+        v.time = 5.0;
+        expect(v.drag(200.0, 150.0, 60.0, -30.0), "a drag takes an animated handle at its place at the time");
+        expect(p->keys.size() == 3 && p->keys.count(5.0) && p->keys[5.0][0] == 260.0 && p->keys[5.0][1] == 120.0, "a drag of an animated position sets a key at the time");
+        expect(p->keys[0.0][0] == 100.0 && p->keys[10.0][0] == 300.0, "the other keys stay");
+    }
+    // A plate of pixel aspect 2 rendered at half scale: canonical x is source pixels times 2 over 0.5, y source pixels over 0.5, and a render reads a value times the render scale as source pixels.
+    for (const double scale : {1.0, 0.5}) {
+        const double kAspect = 2.0;
+        View v(plugin, overlay, desc);
+        v.e.clips[kOfxImageEffectSimpleSourceClipName]->props.at(kOfxImagePropPixelAspectRatio, Prop::Double).d = {kAspect};
+        v.renderScale[0] = v.renderScale[1] = scale;
+        v.scale[0] = 3.0;
+        v.scale[1] = 1.5;
+        paramOf(v.e, "focusFrom")->i = point;
+        paramOf(v.e, "light")->i = 1;
+        v.set("focusPoint", 960.0, 540.0);
+        v.set("lightPosition", 400.0, 300.0);
+        const std::string at = " at pixel aspect 2 and render scale " + std::to_string(scale);
+        // The source pixels the pen goes to, and their canonical position.
+        const double px = 500.0 * scale, py = 700.0 * scale;
+        const double cx = px * kAspect / scale, cy = py / scale;
+        expect(v.drag(960.0 * kAspect, 540.0, cx - 960.0 * kAspect, cy - 540.0) && v.at("focusPoint", px / scale, py / scale), "Focus point goes to the source pixel under the pen" + at);
+        expect(v.drag(400.0 * kAspect, 300.0, cx - 400.0 * kAspect, cy - 300.0 + 100.0) && v.at("lightPosition", px / scale, py / scale + 100.0), "Position goes to the source pixel under the pen" + at);
+        expect(!v.drag(400.0, 300.0, 10.0, 10.0), "the handle is not at the value unscaled by the pixel aspect" + at);
+    }
+    // A host whose actions name neither the effect nor the pixel scale gives them on the interact.
+    {
+        View v(plugin, overlay, desc);
+        v.argsNameEffect = false;
+        v.scale[0] = v.scale[1] = 2.0;
+        paramOf(v.e, "focusFrom")->i = point;
+        expect(v.drag(978.0, 540.0, 10.0, 10.0) && v.at("focusPoint", 970.0, 550.0), "the effect and the pixel scale are read from the interact when the arguments lack them");
+    }
+    // A new pen down ends a drag whose pen up never came.
+    {
+        View v(plugin, overlay, desc);
+        paramOf(v.e, "focusFrom")->i = point;
+        v.send(kOfxInteractActionPenDown, 960.0, 540.0);
+        v.send(kOfxInteractActionPenMotion, 1000.0, 600.0);
+        expect(v.send(kOfxInteractActionPenDown, 100.0, 100.0) == kOfxStatReplyDefault && v.at("focusPoint", 1000.0, 600.0), "a new pen down ends a drag that had no pen up");
+    }
+    // A host with handles of its own is asked for them, and the overlay leaves the pen to it.
+    {
+        gHostHandles = true;
+        Effect own;
+        PropSet ctx;
+        ctx.at(kOfxImageEffectPropContext, Prop::String).s = {kOfxImageEffectContextFilter};
+        expect(plugin.call(kOfxActionDescribe, &own) == kOfxStatOK && plugin.call(kOfxImageEffectActionDescribeInContext, &own, &ctx) == kOfxStatOK, "describe to a host with handles of its own");
+        gHostHandles = false;
+        for (const char *name : {"focusPoint", "lightPosition"}) {
+            const Prop *use = paramOf(own, name)->props.find(kOfxParamPropUseHostOverlayHandle);
+            expect(use && use->i[0] == 1, std::string(name) + " asks for the host's handle");
+            expect(!paramOf(desc, name)->props.find(kOfxParamPropUseHostOverlayHandle), std::string(name) + " asks nothing of a host without one");
+        }
+        View v(plugin, overlay, own);
+        paramOf(v.e, "focusFrom")->i = point;
+        expect(!v.drag(960.0, 540.0, 10.0, 10.0) && v.at("focusPoint", 960.0, 540.0), "the overlay has no handle where the host draws one");
+    }
+    // Nuke's own knob handles stand alone.
+    {
+        const std::vector<std::string> name = gHostProps.at(kOfxPropName, Prop::String).s;
+        View v(plugin, overlay, desc);
+        paramOf(v.e, "focusFrom")->i = point;
+        gHostProps.at(kOfxPropName, Prop::String).s = {"uk.co.thefoundry.nuke"};
+        expect(!v.drag(960.0, 540.0, 10.0, 10.0) && v.at("focusPoint", 960.0, 540.0), "the overlay has no handle in Nuke");
+        gHostProps.at(kOfxPropName, Prop::String).s = name;
+    }
+    gInstance = previous;
+}
+
+// The group a rig field's parameter sits in: its section's, but for the Lensed tab, the fields of DoF, and the elements of the contamination section.
+std::string fieldGroup(const RigField &field) {
+    const std::string path = field.path;
+    const std::string section = kRigSections[field.section].name;
+    if (std::string(kRigSections[field.section].tab) == "Lensed") return "section_lens";
+    if (path == "depthOfField.enabled") return "tab_dof";
+    if (section == "section_flare_focus") return "section_focus";
+    for (const char *element : {"front", "rear", "pane", "inner"})
+        if (path.rfind(std::string("contamination.") + element + ".", 0) == 0) return std::string("section_contamination_") + element;
+    return section;
+}
+
+// Checks the group parameters in the order the plugin defines them: name, label, parent, open, and hidden.
+void groupChecks(Effect &desc) {
+    struct Group {
+        const char *name, *label, *parent;
+        int open, secret;
+    };
+    const Group groups[] = {
+        {"tab_lensed", "Lensed", "", 1, 0},
+        {"section_lens", "Lens", "tab_lensed", 1, 0},
+        {"section_look", "Look", "tab_lensed", 1, 0},
+        {"section_sources", "Sources", "tab_lensed", 1, 0},
+        {"layersGroup", "Layers", "tab_lensed", 0, 0},
+        {"tab_dof", "DoF", "", 1, 0},
+        {"section_focus", "Focus", "tab_dof", 1, 0},
+        {"section_depth", "Depth", "tab_dof", 1, 0},
+        {"section_flare_depth_of_field", "Depth of field", "tab_dof", 0, 0},
+        {"tab_sources", "Source settings", "", 0, 0},
+        {"section_input", "Input", "tab_sources", 0, 0},
+        {"section_3d_scene", "3D scene", "tab_sources", 0, 0},
+        {"trackGroup", "Tracking", "tab_sources", 0, 0},
+        {"section_sources_detection", "Detection", "tab_sources", 0, 0},
+        {"section_sources_scene_lights", "Scene lights", "tab_sources", 0, 0},
+        {"tab_lens", "Barrel and hood", "", 0, 0},
+        {"section_barrel_and_hood_barrel", "Barrel", "tab_lens", 0, 0},
+        {"section_barrel_and_hood_mount_throat", "Mount throat", "tab_lens", 0, 0},
+        {"section_barrel_and_hood_hood", "Hood", "tab_lens", 0, 0},
+        {"section_barrel_and_hood_rims", "Rims", "tab_lens", 0, 0},
+        {"section_barrel_and_hood_edge_scatter", "Edge scatter", "tab_lens", 0, 0},
+        {"tab_flare", "Flare", "", 0, 0},
+        {"section_flare_iris", "Iris", "tab_flare", 0, 0},
+        {"section_flare_ghosts", "Ghosts", "tab_flare", 0, 0},
+        {"section_flare_starburst", "Starburst", "tab_flare", 0, 0},
+        {"section_flare_glare", "Glare", "tab_flare", 0, 0},
+        {"section_flare_lens_blur", "Lens blur", "tab_flare", 0, 0},
+        {"section_flare_render", "Render", "tab_flare", 0, 0},
+        {"tab_contamination", "Contamination", "", 0, 0},
+        {"section_contamination_contamination_settings", "Contamination settings", "tab_contamination", 0, 0},
+        {"section_contamination_front", "Front element", "tab_contamination", 0, 0},
+        {"section_contamination_rear", "Rear element", "tab_contamination", 0, 0},
+        {"section_contamination_pane", "Pane", "tab_contamination", 0, 0},
+        {"section_contamination_inner", "Inner surface", "tab_contamination", 0, 0},
+        {"tab_sensor", "Sensor", "", 0, 0},
+        {"section_sensor_sensor", "Sensor settings", "tab_sensor", 0, 0},
+        {"section_sensor_active_area", "Active area", "tab_sensor", 0, 0},
+        {"section_sensor_reflection", "Reflection", "tab_sensor", 0, 0},
+        {"section_sensor_bloom", "Bloom", "tab_sensor", 0, 0},
+        {"section_sensor_halation", "Halation", "tab_sensor", 0, 0},
+        {"section_sensor_noise", "Noise", "tab_sensor", 0, 0},
+        {"section_sensor_grain", "Grain", "tab_sensor", 0, 0},
+        {"section_sensor_highlights", "Highlights", "tab_sensor", 0, 0},
+        {"section_sensor_filter_and_mosaic", "Filter and mosaic", "tab_sensor", 0, 0},
+        {"section_sensor_sensor_dust", "Sensor dust", "tab_sensor", 0, 0},
+        {"flickerGroup", "Flicker", "", 0, 0},
+        {"moreLightsGroup", "More lights", "", 0, 1},
+        {"section_flare_focus", "Focus", "", 0, 1},
+    };
+    std::vector<std::string> expected, defined;
+    for (const Group &g : groups) expected.push_back(std::string(g.name) + "|" + g.label + "|" + g.parent + "|" + std::to_string(g.open) + "|" + std::to_string(g.secret));
+    for (const std::string &name : desc.params.order) {
+        Param *p = paramOf(desc, name.c_str());
+        if (p->type != kOfxParamTypeGroup) continue;
+        auto text = [&](const char *key) { const Prop *q = p->props.find(key); return q && !q->s.empty() ? q->s[0] : std::string(); };
+        auto number = [&](const char *key) { const Prop *q = p->props.find(key); return std::to_string(q && !q->i.empty() ? q->i[0] : 0); };
+        defined.push_back(name + "|" + text(kOfxPropLabel) + "|" + text(kOfxParamPropParent) + "|" + number(kOfxParamPropGroupOpen) + "|" + number(kOfxParamPropSecret));
+    }
+    std::string wrong;
+    for (size_t i = 0; i < std::max(expected.size(), defined.size()); i++) {
+        const std::string a = i < expected.size() ? expected[i] : "", b = i < defined.size() ? defined[i] : "";
+        if (a != b) wrong += " " + b + " (expected " + a + ")";
+    }
+    expect(wrong.empty(), "the groups have their order, labels, parents, and open states" + wrong);
+}
+
+// Placement and handles modes: lensed_ofx_testhost --placement <bundle dir>, lensed_ofx_testhost --handles <bundle dir>
+// Loads and describes the plugin and runs placementChecks or handleChecks; it renders nothing.
+int described(const std::vector<std::string> &argv, void (*checks)(Plugin &, Effect &)) {
     if (argv.size() < 3) {
-        std::fprintf(stderr, "usage: lensed_ofx_testhost --placement <bundle dir>\n");
+        std::fprintf(stderr, "usage: lensed_ofx_testhost %s <bundle dir>\n", argv[1].c_str());
         return 2;
     }
     std::string binary = argv[2] + "/Contents/" + kArchDir + "/lensed.ofx";
@@ -803,7 +1155,7 @@ int placement(const std::vector<std::string> &argv) {
         std::fprintf(stderr, "the plugin did not load\n");
         return 1;
     }
-    placementChecks(plugin, desc);
+    checks(plugin, desc);
     plugin.call(kOfxActionUnload, nullptr);
     std::printf(gFailures ? "test host: %d failures\n" : "test host: ok\n", gFailures);
     return gFailures ? 1 : 0;
@@ -980,6 +1332,162 @@ int mechanismMode(const std::vector<std::string> &argv) {
     std::printf(gFailures ? "test host: %d failures\n" : "test host: ok\n", gFailures);
     return gFailures ? 1 : 0;
 }
+
+#ifdef _WIN32
+// The app's side of the host link, for openAppChecks: writes the answer LENSED_TESTHOST_ANSWER names beside a link file (accept, look for an accept with the lens left alone, or cancel), or none for close.
+int answerLink(const std::string &linkFile) {
+    const std::string answer = envText("LENSED_TESTHOST_ANSWER"), suffix = ".lensedlink.json";
+    if (answer == "close") return 0;
+    if (linkFile.size() < suffix.size() || linkFile.compare(linkFile.size() - suffix.size(), suffix.size(), suffix) != 0) return 1;
+    const bool lens = answer == "accept";
+    std::ofstream f(widen(linkFile.substr(0, linkFile.size() - suffix.size()) + ".lensedreturn.json"), std::ios::binary | std::ios::trunc);
+    f << "{\"kind\":\"scene\",\"rig\":{\"iris\":{\"blades\":5,\"fNumber\":2.5},\"sensor\":{\"focusDistanceMm\":1234},\"camera\":{\"fit\":\"physical\"},"
+         "\"render\":{\"ghostScale\":0.5,\"flareTint\":{\"enabled\":true,\"color\":[1,0.5,0.25]}},\"flicker\":{\"enabled\":true},"
+         "\"sources\":{\"threshold\":3,\"gain\":2,\"plateSqueeze\":\"squeezed\",\"track\":{\"enabled\":true,\"maxCarryFrames\":33}}},"
+         "\"view\":{\"exposure\":1.5,\"layers\":{\"rows\":{\"plate\":{\"visible\":false,\"solo\":false,\"gain\":1}}}},"
+         "\"link\":{\"action\":\"" << (answer == "cancel" ? "cancel" : "accept") << "\",\"lensEdited\":" << (lens ? "true" : "false") << ",\"ghostScaleEdited\":true,"
+         "\"manualPx\":{\"on\":true,\"x\":3,\"y\":1,\"sizePx\":1.5,\"brightness\":77,\"width\":8,\"height\":4}}}";
+    return f ? 0 : 1;
+}
+
+// Checks the Open in Lensed button on instances it never renders, with this program as the app (answerLink): its place and texts, the files it writes, what each answer sets, the last frame read when the host gives no image, and the message without a frame.
+// The link files go to the temp folder, which the checks set to `scratch`, as they do the user folder of the rig files.
+void openAppChecks(Plugin &plugin, Effect &desc, const std::string &scratch) {
+    wchar_t self[4096];
+    GetModuleFileNameW(nullptr, self, 4096);
+    SetEnvironmentVariableW(L"LENSED_APP", self);
+    SetEnvironmentVariableW(L"TMP", widen(scratch).c_str());
+    SetEnvironmentVariableW(L"TEMP", widen(scratch).c_str());
+    SetEnvironmentVariableW(L"APPDATA", widen(scratch).c_str());
+    {
+        const auto &order = desc.params.order;
+        const auto at = std::find(order.begin(), order.end(), "openApp");
+        expect(at != order.end() && at != order.begin() && *(at - 1) == "resetToLens" && at + 1 != order.end() && *(at + 1) == "tab_lensed", "Open in Lensed follows Reset to lens, above the groups");
+        const Param *p = paramOf(desc, "openApp");
+        expect(p && p->type == kOfxParamTypePushButton && p->props.find(kOfxPropLabel)->s[0] == "Open in Lensed", "Open in Lensed is a push button");
+    }
+    auto press = [&](Effect &e, const char *answer, double time) {
+        SetEnvironmentVariableA("LENSED_TESTHOST_ANSWER", answer);
+        PropSet in;
+        in.at(kOfxPropType, Prop::String).s = {kOfxTypeParameter};
+        in.at(kOfxPropName, Prop::String).s = {"openApp"};
+        in.at(kOfxPropChangeReason, Prop::String).s = {kOfxChangeUserEdited};
+        in.at(kOfxPropTime, Prop::Double).d = {time};
+        in.at(kOfxImageEffectPropRenderScale, Prop::Double).d = {0.5, 0.5};
+        return plugin.call(kOfxActionInstanceChanged, &e, &in) == kOfxStatOK;
+    };
+    // The files under a folder of `scratch` whose names end with `suffix`.
+    auto files = [&](const std::string &folder, const std::string &suffix) {
+        std::vector<std::string> out;
+        WIN32_FIND_DATAW found;
+        const HANDLE h = FindFirstFileW(widen(scratch + "/" + folder + "/*" + suffix).c_str(), &found);
+        if (h == INVALID_HANDLE_VALUE) return out;
+        do {
+            char name[1024];
+            WideCharToMultiByte(CP_UTF8, 0, found.cFileName, -1, name, sizeof(name), nullptr, nullptr);
+            out.push_back(scratch + "/" + folder + "/" + name);
+        } while (FindNextFileW(h, &found));
+        FindClose(h);
+        return out;
+    };
+    auto linkText = [&] {
+        const std::vector<std::string> links = files("lensed_ofx", ".lensedlink.json");
+        if (links.size() != 1) return std::string();
+        std::ifstream f(widen(links[0]), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    };
+    Effect *previous = gInstance;
+    Effect e;
+    gInstance = &e;
+    instantiate(desc, e);
+    Clip *source = e.clips[kOfxImageEffectSimpleSourceClipName].get(), *output = e.clips[kOfxImageEffectOutputClipName].get();
+    source->width = output->width = 8;
+    source->height = output->height = 4;
+    expect(plugin.call(kOfxActionCreateInstance, &e) == kOfxStatOK, "create an instance for Open in Lensed");
+    const std::string rigBefore = paramOf(e, "rigFile")->s;
+    // Without an image and without an earlier render there is no frame to send.
+    expect(press(e, "accept", 5.0) && gLastMessage.find("press Open in Lensed again") != std::string::npos && files("lensed_ofx", ".lensedlink.json").empty(), "a press without a frame says so and writes no link");
+    gLastMessage.clear();
+    source->pixels.assign(8 * 4 * 4, 0.25f);
+    output->pixels.assign(8 * 4 * 4, 0.0f);
+    paramOf(e, "light")->i = 1;
+    paramOf(e, "lightPosition")->d = 4.0;
+    paramOf(e, "lightPosition")->d2 = 2.0;
+    expect(press(e, "cancel", 5.0) && gLastMessage.empty(), "a press sends the frame");
+    std::string link = linkText();
+    expect(link.find("\"host\": \"lensed test host\"") != std::string::npos && link.find("\"frame\": 5") != std::string::npos && link.find("\"x\": 2.0") != std::string::npos && link.find("\"y\": 1.0") != std::string::npos,
+           "the link file holds the host, the frame, and the manual source in plate pixels");
+    expect(files("lensed_ofx", ".plate.exr").size() == 1 && liveImages(e) == 0, "the plate is written and the host's images are released");
+    expect(paramOf(e, "threshold")->d != 3.0 && paramOf(e, "rigFile")->s == rigBefore, "Cancel changes nothing");
+    expect(press(e, "close", 5.0) && paramOf(e, "threshold")->d != 3.0, "an app that closes without an answer changes nothing");
+    // Accept with the lens left alone: the look goes to the parameters, and the rig file stays.
+    paramOf(e, "focusFrom")->i = 1;
+    expect(press(e, "look", 5.0) && paramOf(e, "rigFile")->s == rigBefore, "Accept with the lens left alone keeps the rig file");
+    expect(paramOf(e, "threshold")->d == 3.0 && paramOf(e, "sourceGain")->d == 2.0 && paramOf(e, "exposure")->d == 1.5 && paramOf(e, "ghostScale")->d == 0.5 && paramOf(e, "cameraFit")->i == 1 && paramOf(e, "plateSqueeze")->i == 2,
+           "Accept sets the look and the sources");
+    expect(paramOf(e, "flareTint")->i == 1 && paramOf(e, "flareTintColor")->d2 == 0.5 && paramOf(e, "track")->i == 1 && paramOf(e, "trackCarryFrames")->i == 33, "Accept sets the flare tint and the tracking");
+    expect(paramOf(e, "focusFrom")->i == 1 && paramOf(e, "focusDistance")->d == 1234.0, "Accept sets an edited focus on Focus (mm)");
+    expect(paramOf(e, "lightPosition")->d == 6.0 && paramOf(e, "lightPosition")->d2 == 2.0 && paramOf(e, "lightSize")->d == 3.0 && paramOf(e, "lightBrightness")->d == 77.0, "Accept sets the manual source in canonical coordinates");
+    expect(paramOf(e, "plateEnable")->i == 0 && paramOf(e, "plateGain")->d == 2.0, "Accept sets a layer row's switch and gain");
+    // Accept with the lens edited: a rig file in the user folder, no rig overrides, and the custom entry of the Lens choice.
+    paramOf(e, "rigOverrides")->s = "{\"iris\":{\"blades\":9}}";
+    expect(press(e, "accept", 5.0), "a press answered with an edited lens");
+    const std::vector<std::string> rigs = files("Lensed/edited", ".rig.json");
+    expect(rigs.size() == 1 && paramOf(e, "rigFile")->s.find("/Lensed/edited/") != std::string::npos && paramOf(e, "rigOverrides")->s.empty() && paramOf(e, "mechanismState")->i == 1, "an edited lens becomes the rig file, with no rig overrides");
+    const Prop *options = paramOf(desc, "lens")->props.find(kOfxParamPropChoiceOption);
+    expect(options && paramOf(e, "lens")->i == (int)options->s.size() - 1 && paramOf(e, "rig_iris_fNumber")->d == 2.5, "the Lens choice shows the custom entry and the fields show the edited lens");
+    // A render that fails after it set its plate (scene lights that do not read), which draws nothing, then a press while the host gives no image: the frame of that render is sent.
+    paramOf(e, "rigFile")->s = rigBefore;
+    paramOf(e, "track")->i = 0;
+    paramOf(e, "sources")->i = 1;
+    paramOf(e, "sceneLights")->s = "not JSON";
+    PropSet in;
+    in.at(kOfxPropTime, Prop::Double).d = {9.0};
+    in.at(kOfxImageEffectPropRenderScale, Prop::Double).d = {1.0, 1.0};
+    in.at(kOfxImageEffectPropRenderWindow, Prop::Int).i = {0, 0, 8, 4};
+    expect(plugin.call(kOfxImageEffectActionRender, &e, &in) != kOfxStatOK && gLastMessage.find("3D scene") != std::string::npos, "a render with scene lights that do not read fails before it draws");
+    expect(press(e, "cancel", 5.0) && gLastMessage.find("set Scene lights with a camera first") != std::string::npos, "a press on 3D without a camera says so");
+    paramOf(e, "sources")->i = 0;
+    paramOf(e, "sceneLights")->s.clear();
+    source->pixels.clear();
+    gLastMessage.clear();
+    expect(press(e, "cancel", 5.0) && gLastMessage.empty(), "a press without an image from the host sends the last render's frame");
+    link = linkText();
+    expect(link.find("\"frame\": 9") != std::string::npos && link.find("\"width\": 8") != std::string::npos && files("lensed_ofx", ".plate.exr").size() == 1, "the link file names the last render's frame and its plate");
+    expect(plugin.call(kOfxActionDestroyInstance, &e) == kOfxStatOK, "destroy the instance of Open in Lensed");
+    gInstance = previous;
+}
+
+// Open in Lensed mode: lensed_ofx_testhost --openapp <bundle dir> <scratch dir>
+// Loads and describes the plugin and runs openAppChecks; it renders nothing.
+int openAppMode(const std::vector<std::string> &argv) {
+    if (argv.size() < 4) {
+        std::fprintf(stderr, "usage: lensed_ofx_testhost --openapp <bundle dir> <empty scratch dir>\n");
+        return 2;
+    }
+    Module module = openModule(argv[2] + "/Contents/" + kArchDir + "/lensed.ofx");
+    if (!module) return 1;
+    auto getPlugin = reinterpret_cast<OfxPlugin *(*)(int)>(symbol(module, "OfxGetPlugin"));
+    if (!getPlugin) return 1;
+    Plugin plugin{getPlugin(0)};
+    gHostProps.at(kOfxPropName, Prop::String).s = {"org.lensed.testhost"};
+    gHostProps.at(kOfxPropLabel, Prop::String).s = {"lensed test host"};
+    gHostProps.at(kOfxImageEffectHostPropIsBackground, Prop::Int).i = {1};
+    plugin.p->setHost(&gHost);
+    Effect desc;
+    PropSet ctx;
+    ctx.at(kOfxImageEffectPropContext, Prop::String).s = {kOfxImageEffectContextFilter};
+    if (plugin.call(kOfxActionLoad, nullptr) != kOfxStatOK || plugin.call(kOfxActionDescribe, &desc) != kOfxStatOK ||
+        plugin.call(kOfxImageEffectActionDescribeInContext, &desc, &ctx) != kOfxStatOK) {
+        std::fprintf(stderr, "the plugin did not load\n");
+        return 1;
+    }
+    openAppChecks(plugin, desc, argv[3]);
+    plugin.call(kOfxActionUnload, nullptr);
+    std::printf(gFailures ? "test host: %d failures\n" : "test host: ok\n", gFailures);
+    return gFailures ? 1 : 0;
+}
+#endif
 
 // Many instances mode: lensed_ofx_testhost --many <bundle dir> <instances> <width> <height> <rig files, comma separated> <out dir>
 // Creates the instances, each on its own synthetic plate of three discs and one rig of the list in turn, renders every instance three times (cold; unchanged; with Exposure moved by 1e-4 stops), and prints one line per phase with the seconds and the process memory.
@@ -1407,8 +1915,13 @@ bool logHas(const std::string &line) {
 int run(int argc, const std::vector<std::string> &argv) {
     if (argc > 1 && argv[1] == "--many") return many(argv);
     if (argc > 1 && argv[1] == "--job") return job(argv);
-    if (argc > 1 && argv[1] == "--placement") return placement(argv);
+    if (argc > 1 && argv[1] == "--placement") return described(argv, placementChecks);
+    if (argc > 1 && argv[1] == "--handles") return described(argv, handleChecks);
     if (argc > 1 && argv[1] == "--mechanism") return mechanismMode(argv);
+#ifdef _WIN32
+    if (argc > 1 && argv[1] == "--openapp") return openAppMode(argv);
+    if (argc > 2 && argv[1] == "--link") return answerLink(argv[2]);
+#endif
     if (argc < 7) {
         std::fprintf(stderr, "usage: lensed_ofx_testhost <bundle dir> <discs.raw> <rig.json> <threshold> <frame> <reference beauty sum>\n");
         return 2;
@@ -1889,14 +2402,11 @@ int run(int argc, const std::vector<std::string> &argv) {
             const Prop *label = p ? p->props.find(kOfxPropLabel) : nullptr;
             const Prop *hint = p ? p->props.find(kOfxParamPropHint) : nullptr;
             const Prop *parent = p ? p->props.find(kOfxParamPropParent) : nullptr;
-            // The fields of the Lensed tab sit in its Lens group (section_lens).
-            const bool lensed = std::string(kRigSections[field.section].tab) == "Lensed";
-            const std::string groupName = lensed ? "section_lens" : kRigSections[field.section].name;
-            Param *g = paramOf(desc, groupName.c_str());
-            const Prop *glabel = g ? g->props.find(kOfxPropLabel) : nullptr;
-            if (!label || label->s[0] != field.label || !hint || hint->s[0] != field.hint || !parent || parent->s[0] != groupName || !glabel || glabel->s[0] != kRigSections[field.section].label) missing += std::string(" ") + field.path;
+            const std::string groupName = fieldGroup(field);
+            if (!label || label->s[0] != field.label || !hint || hint->s[0] != field.hint || !parent || parent->s[0] != groupName || !paramOf(desc, groupName.c_str())) missing += std::string(" ") + field.path;
         }
-        expect(missing.empty(), "every rig field has a parameter with its label and tooltip in its section's group" + missing);
+        expect(missing.empty(), "every rig field has a parameter with its label and tooltip in its group" + missing);
+        groupChecks(desc);
         std::printf("     %d rig field parameters in %d sections\n", kRigFieldCount, kRigSectionCount);
     }
     // A fresh instance opens the first look's lens (kFirstLookLens) and shows it: a sync on it changes nothing.
@@ -2020,6 +2530,7 @@ int run(int argc, const std::vector<std::string> &argv) {
             gInstance = &inst;
         }
         placementChecks(plugin, desc);
+        handleChecks(plugin, desc);
         {
             const size_t slash = raw.find_last_of("/\\");
             mechanismChecks(plugin, desc, slash == std::string::npos ? std::string(".") : raw.substr(0, slash));

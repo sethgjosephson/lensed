@@ -84,11 +84,30 @@ The engine takes the first high performance adapter in wgpu's order (Vulkan befo
 | Variable | Does |
 |---|---|
 | `LENSED_BACKEND` | Lists the allowed backends, comma separated: `vulkan`, `dx12`, `metal`, `gl`. |
-| `WGPU_BACKEND` | Lists the allowed backends when `LENSED_BACKEND` is unset. With both unset every backend is allowed, except in the app, the plugins, and `lensed render` (lensed-session), which open Vulkan (Metal on macOS) alone, and DirectX 12 where no adapter has Vulkan. |
+| `WGPU_BACKEND` | Lists the allowed backends when `LENSED_BACKEND` is unset. With both unset every backend is allowed, except in the app, the plugins, and `lensed render` (lensed-session), which open Vulkan (Metal on macOS) alone, and DirectX 12 where Vulkan gives no engine. |
 | `LENSED_DXC` | Names the `dxcompiler.dll` DirectX 12 compiles shaders with. Without it the `PATH` and then the newest Windows SDK are searched. |
 | `WGPU_DX12_COMPILER` | Chooses the DirectX 12 shader compiler in place of the DXC search. |
+| `LENSED_LOG_DIR` | Names the folder of the GPU log and the step files (GPU log). Without it they are in the app's log folder (`docs/APP.md`, Log). |
 
-FXC cannot compile `response.wgsl`.
+- FXC cannot compile `response.wgsl`. An error on DirectX 12 without a DXC compiler says that no `dxcompiler.dll` was found.
+- A software adapter (llvmpipe, Microsoft Basic Render Driver) is refused with an error that names it.
+- When no backend gives an engine, the error holds the error of each backend tried.
+- After a process ended during a GPU step on Vulkan, the next process tries DirectX 12 first when a DXC compiler is found, and Vulkan first otherwise. `LENSED_BACKEND` and `WGPU_BACKEND` are taken over this order.
+
+## GPU log
+
+`src/steps.rs` writes the GPU log and the step files for every native host.
+
+| File | Holds |
+|---|---|
+| `gpu.log` | One line per engine made (adapter, backend, driver, adapter memory, memory budget, layer format), backend that gave no engine, and step file of a process that ended during a step, each with the UTC time and the process. |
+| `gpu_previous.log` | The log before it, moved there at the start of a process when `gpu.log` is over 1 MB. |
+| `gpu-step-<n>.txt` | The GPU steps a running process is in: process, version, step, backend, adapter, and driver. It is empty between steps. |
+
+- The steps are the adapter request, the device creation, each shader module and pipeline, the first submission after a pipeline was made up to the wait for its work, and the first readback.
+- A process keeps its step file locked. A file that is not empty and not locked is from a process that ended during a step, by a crash or a kill; the next process writes it to `gpu.log` and clears it.
+- A file that cannot be written changes nothing else.
+- The app writes the lines of its process to `lensed.log` too, the OpenFX plugin to the `LENSED_OFX_LOG` file, and the After Effects plugin to the `LENSED_AE_LOG` file.
 
 The ghost trace does three float16 and derivative operations in its own code, where the backends differ:
 

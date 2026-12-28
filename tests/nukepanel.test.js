@@ -100,3 +100,125 @@ test('depthOfField.useDepth and flatDepthMm follow Enabled in the Depth of field
   assert.match(inc, /"rig_depthOfField_enabled",[^\n]*\n[^\n]*"rig_depthOfField_useDepth", "depthOfField\.useDepth", "Use depth",[^\n]*\n[^\n]*"rig_depthOfField_flatDepthMm", "depthOfField\.flatDepthMm", "Flat depth \(mm\)",/);
   assert.match(rs, /name: "rig_depthOfField_enabled",[^\n]*\n[^\n]*name: "rig_depthOfField_useDepth", path: "depthOfField\.useDepth", label: "Use depth",[^\n]*\n[^\n]*name: "rig_depthOfField_flatDepthMm", path: "depthOfField\.flatDepthMm", label: "Flat depth \(mm\)",/);
 });
+
+// ---- The groups of the OpenFX and After Effects panels ----
+
+// The string constants of a source text: C++ `kName = "value"` and Rust `NAME: Pk = Pk("value")`.
+const constants = (text) => Object.fromEntries([...text.matchAll(/(?:const char \*const (\w+) = |const (\w+): Pk = Pk\()"([^"]*)"/g)].map((m) => [m[1] ?? m[2], m[3]]));
+
+// The groups the OpenFX plugin defines by a label of their own, and the parameters it defines by a name of their own, in order, each with its parent.
+function ofxPanel() {
+  const names = constants(read('plugins/ofx/src/lensed_ofx.h'));
+  const source = read('plugins/ofx/src/lensed_ofx_params.cpp');
+  const body = source.slice(source.indexOf('OfxStatus describeInContext('));
+  const groups = [];
+  const params = [];
+  for (const [, line] of body.matchAll(/^ {4}((?:p = |OfxPropertySetHandle p = )?(?:group|defineParam)\((?:[^;"]|"(?:[^"\\]|\\.)*")*\);)/gm)) {
+    const args = line.slice(line.indexOf('(') + 1, -2);
+    if (line.includes('group(')) {
+      const m = args.match(/^(\w+), "([^"]*)", "[^"]*", (\w+), ([01])$/);
+      assert.ok(m, line);
+      groups.push({ name: names[m[1]], label: m[2], parent: names[m[3]] ?? null, open: m[4] === '1' });
+      continue;
+    }
+    const type = args.match(/^set, kOfxParamType(\w+), (\w+), ("([^"]*)"|\w+)/);
+    const parent = args.match(/, (k(?:Section|Tab|Param)\w+)$/);
+    assert.ok(type, line);
+    const entry = { name: names[type[2]], label: type[4] ?? type[3], parent: parent ? names[parent[1]] : null };
+    if (type[1] === 'Group') groups.push({ ...entry, open: false });
+    else params.push(entry);
+  }
+  return { groups, params };
+}
+
+// The same of the After Effects plugin, whose groups nest by their closures and state whether they start collapsed.
+function aePanel() {
+  const source = read('plugins/ae/src/params.rs');
+  const names = { ...constants(read('plugins/ae/src/lib.rs')), ...constants(source) };
+  const body = source.slice(source.indexOf('pub fn setup('), source.indexOf('pub const OBSOLETE_GROUPS'));
+  const groups = [];
+  const params = [];
+  const open = [];
+  // Joins each call written over several lines, keeping the indent of its first.
+  const lines = body.replace(/\(\n\s+(params,\n\s+)?(P_\w+),\n\s+("[^"]*"),/g, '($1$2, $3,').split('\n');
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const indent = line.search(/\S/);
+    while (open.length && open.at(-1).indent >= indent) open.pop();
+    const parent = open.at(-1)?.name ?? null;
+    const g = line.match(/params\.add_group\((?:Pk\("(\w+)"\)|(TAB_\w+)), .*?, "([^"]*)", (true|false), \|params\|/);
+    if (g) {
+      const name = g[1] ?? names[g[2]];
+      groups.push({ name, label: g[3], parent, open: g[4] === 'false' });
+      open.push({ name, indent });
+    }
+    const p = line.match(/(?:add_\w+|params\.add\w*)\((?:params,\s*)?(P_\w+), ("([^"]*)"|\w+)/);
+    if (p) params.push({ name: names[p[1]], label: p[3] ?? p[2], parent });
+  }
+  return { groups, params };
+}
+
+test('the OpenFX plugin has the groups of the After Effects plugin, with their order, labels, parents, and open states', () => {
+  const ofx = ofxPanel();
+  const ae = aePanel();
+  const dof = 'section_flare_depth_of_field';
+  assert.ok(ofx.groups.length >= 18, `${ofx.groups.length} groups`);
+  // Warnings is the After Effects plugin's own; More lights and the Focus section's group are hidden.
+  // The After Effects plugin takes the Depth of field group from the section table.
+  assert.deepEqual(
+    ofx.groups.filter((g) => !['moreLightsGroup', 'section_flare_focus', dof].includes(g.name)),
+    ae.groups.filter((g) => g.name !== 'warningsGroup'),
+  );
+  assert.deepEqual(ofx.groups.find((g) => g.name === dof), { name: dof, label: 'Depth of field', parent: 'tab_dof', open: false });
+  assert.deepEqual(ofx.groups.filter((g) => g.parent === 'tab_dof').map((g) => g.label), ['Focus', 'Depth', 'Depth of field']);
+  assert.deepEqual(ofx.groups.filter((g) => !g.parent).slice(0, 3).map((g) => g.label), ['Lensed', 'DoF', 'Source settings']);
+  // The Focus section's group of a saved script stays defined.
+  assert.ok(ofx.groups.some((g) => g.name === 'section_flare_focus'));
+});
+
+test('a parameter of the OpenFX and After Effects plugins has the same label, group, and order in both', () => {
+  const ofx = ofxPanel();
+  const ae = aePanel();
+  const common = (a, b) => a.params.filter((p) => b.params.some((q) => q.name === p.name));
+  const shared = common(ofx, ae);
+  assert.ok(shared.length >= 28, `${shared.length} shared parameters`);
+  const labelOf = (p) => (/^k?lens_?squeeze_?label$/i.test(p.label) ? { ...p, label: 'Squeeze' } : p);
+  assert.deepEqual(shared.map(labelOf), common(ae, ofx).map(labelOf));
+  for (const name of ['focusFrom', 'focusDistance', 'focusDepth', 'focusPoint']) assert.equal(shared.find((p) => p.name === name)?.parent, 'section_focus', name);
+  for (const name of ['depthUnit', 'depthInverse']) assert.equal(shared.find((p) => p.name === name)?.parent, 'section_depth', name);
+});
+
+test('Open in Lensed follows Reset to lens above the groups in the OpenFX and After Effects plugins, with the label and tooltip of the Nuke node', () => {
+  for (const [host, panel] of [['ofx', ofxPanel()], ['ae', aePanel()]]) {
+    const at = panel.params.findIndex((p) => p.name === 'openApp');
+    assert.ok(at > 0, host);
+    assert.deepEqual(panel.params[at], { name: 'openApp', label: 'Open in Lensed', parent: null }, host);
+    assert.equal(panel.params[at - 1].name, 'resetToLens', host);
+  }
+  const cpp = read('plugins/ofx/src/lensed_ofx_params.cpp');
+  const button = cpp.match(/defineParam\(set, kOfxParamTypePushButton, kParamOpenApp, "Open in Lensed",\s*"([^"]*)"\);/);
+  assert.ok(button);
+  assert.ok(button.index < cpp.indexOf('group(kTabLensed, '));
+  assert.equal(button[1], read('plugins/nuke/lensed_link.py').match(/btn\.setTooltip\("([^"]*)"\)/)[1]);
+  assert.match(cpp, /strcmp\(name, kParamOpenApp\) == 0\) \{\s*if \(user\) openInApp\(/);
+  // Both plugins hand over through the one module of lensed-ffi.
+  assert.match(read('plugins/ofx/src/lensed_ofx_link.cpp'), /lensed_link_open\(/);
+  assert.match(read('plugins/ae/src/link.rs'), /use lensed_ffi::link::/);
+});
+
+test('the OpenFX plugin places the depth of field switch, the rig focus, and the contamination elements as the After Effects plugin does', () => {
+  const cpp = read('plugins/ofx/src/lensed_ofx_params.cpp');
+  const header = read('plugins/ofx/src/lensed_ofx.h');
+  const rust = read('plugins/ae/src/params.rs');
+  const at = (text) => {
+    const i = cpp.indexOf(text);
+    assert.ok(i >= 0 && cpp.indexOf(text, i + 1) < 0, text);
+    return i;
+  };
+  const order = ['group(kTabDof, ', 'fieldsOf(dofSection, kTabDof, ', 'group(kSectionFocus, ', 'kParamFocusFrom, "Focus from"', 'fieldsOf(focusSection, kSectionFocus, ', 'kParamFocusDistance, "Focus (mm)"', 'group(kSectionDepth, ', 'group(kSectionDepthOfField, ', 'fieldsOf(dofSection, kSectionDepthOfField, ', 'group(kTabSources, '].map(at);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  const parts = (text, name) => [...text.slice(text.indexOf(name)).split(/\n\s*[}\]];/)[0].matchAll(/[{(]"(\w*)", "(\w+)", "([^"]+)"[)}]/g)].map((m) => m.slice(1));
+  const ofxParts = parts(header, 'kContaminationParts[] = {');
+  assert.equal(ofxParts.length, 5);
+  assert.deepEqual(ofxParts, parts(rust, 'const CONTAMINATION_PARTS'));
+});

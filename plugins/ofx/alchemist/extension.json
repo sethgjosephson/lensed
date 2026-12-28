@@ -2,7 +2,7 @@
   "namespace": "lensed",
   "slug": "lens",
   "kind": "ofx_pack",
-  "version": "v0.1.2",
+  "version": "v0.1.3",
   "capabilities": ["render", "gpu"],
   "display": {
     "title": "lensed",

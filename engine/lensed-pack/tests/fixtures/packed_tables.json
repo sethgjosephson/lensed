@@ -66,9 +66,9 @@
     },
     "stages.dust.lens.fractions": {
       "bytes": 10592,
-      "fnv": "730d558eb98aaf53",
-      "sum": 0.6015016188420014,
-      "max": 0.01855529472231865
+      "fnv": "1a4c55aa77f1c824",
+      "sum": 0.597640476258954,
+      "max": 0.018192162737250328
     },
     "stages.dust.lens.haloParams": {
       "bytes": 32,
@@ -76,9 +76,9 @@
     },
     "stages.dust.lens.halos": {
       "bytes": 64,
-      "fnv": "a1699b4658b4d16e",
-      "sum": 5.75537633895874,
-      "max": 3.888685464859009
+      "fnv": "92e5b5ef8da113d6",
+      "sum": 5.710910320281982,
+      "max": 3.917943239212036
     },
     "stages.dust.lens.kernel.data": {
       "bytes": 16384,
@@ -88,7 +88,7 @@
     },
     "stages.dust.lens.scatter": {
       "bytes": 23520,
-      "fnv": "a8fbb8d4195abc9c"
+      "fnv": "4e6a582c6c3e8108"
     },
     "stages.dust.lens.scatterParams": {
       "bytes": 32,
@@ -318,9 +318,9 @@
     },
     "stages.dust.lens.fractions": {
       "bytes": 10048,
-      "fnv": "829b440943abaffb",
-      "sum": 0.5789671142614712,
-      "max": 0.01885065995156765
+      "fnv": "187adfa0a006857e",
+      "sum": 0.575248265129447,
+      "max": 0.018481748178601265
     },
     "stages.dust.lens.haloParams": {
       "bytes": 32,
@@ -328,9 +328,9 @@
     },
     "stages.dust.lens.halos": {
       "bytes": 64,
-      "fnv": "84e03e3ab7d82ba0",
-      "sum": 411.3643798828125,
-      "max": 71.09330749511719
+      "fnv": "90de961dd1f9b7a2",
+      "sum": 410.5514602661133,
+      "max": 71.62820434570312
     },
     "stages.dust.lens.kernel.data": {
       "bytes": 16384,
@@ -340,7 +340,7 @@
     },
     "stages.dust.lens.scatter": {
       "bytes": 22320,
-      "fnv": "ff1e0b9d7ce0dabc"
+      "fnv": "eb3545d6d29f64e1"
     },
     "stages.dust.lens.scatterParams": {
       "bytes": 32,
@@ -648,9 +648,9 @@
     },
     "stages.dust.lens.fractions": {
       "bytes": 10048,
-      "fnv": "a56c6885e0a9e60e",
-      "sum": 0.5789571996247933,
-      "max": 0.01884867064654827
+      "fnv": "61ce088c63aa9d56",
+      "sum": 0.5752384551422423,
+      "max": 0.01847979612648487
     },
     "stages.dust.lens.haloParams": {
       "bytes": 32,
@@ -658,9 +658,9 @@
     },
     "stages.dust.lens.halos": {
       "bytes": 64,
-      "fnv": "40834e8379103bc9",
-      "sum": 410.0455107688904,
-      "max": 70.87147521972656
+      "fnv": "87b4a124dd2f2848",
+      "sum": 409.235116481781,
+      "max": 71.40470123291016
     },
     "stages.dust.lens.kernel.data": {
       "bytes": 16384,
@@ -670,7 +670,7 @@
     },
     "stages.dust.lens.scatter": {
       "bytes": 22320,
-      "fnv": "b4d4d7b651d92494"
+      "fnv": "9299cf6f27430cc3"
     },
     "stages.dust.lens.scatterParams": {
       "bytes": 32,
@@ -894,9 +894,9 @@
     },
     "stages.dust.lens.fractions": {
       "bytes": 27904,
-      "fnv": "ad00e9ecc9c0eec2",
-      "sum": 0.9072785774786185,
-      "max": 0.036467332392930984
+      "fnv": "d00b0cdc7ac9c2f4",
+      "sum": 0.9058826381686459,
+      "max": 0.03656798228621483
     },
     "stages.dust.lens.haloParams": {
       "bytes": 32,
@@ -904,9 +904,9 @@
     },
     "stages.dust.lens.halos": {
       "bytes": 192,
-      "fnv": "48f5960a94eb6153",
-      "sum": 47.820069551467896,
-      "max": 4.344966888427734
+      "fnv": "d741410e2e78ab0f",
+      "sum": 47.827725648880005,
+      "max": 4.376276016235352
     },
     "stages.dust.lens.kernel.data": {
       "bytes": 49152,
@@ -916,7 +916,7 @@
     },
     "stages.dust.lens.scatter": {
       "bytes": 61840,
-      "fnv": "0efe5204cf03cb64"
+      "fnv": "7b4d15f27d121eec"
     },
     "stages.dust.lens.scatterParams": {
       "bytes": 32,
@@ -1320,9 +1320,9 @@
     },
     "stages.dust.lens.fractions": {
       "bytes": 27440,
-      "fnv": "aa3b0b08ee08909d",
-      "sum": 1.5393368398807408,
-      "max": 0.02466108463704586
+      "fnv": "ce3e36c316a1227f",
+      "sum": 1.5298950040232058,
+      "max": 0.024178460240364075
     },
     "stages.dust.lens.haloParams": {
       "bytes": 32,
@@ -1330,8 +1330,8 @@
     },
     "stages.dust.lens.halos": {
       "bytes": 192,
-      "fnv": "1b48e35a3a993569",
-      "sum": 32.908000230789185,
+      "fnv": "0942bc3b8d2cab89",
+      "sum": 32.80806565284729,
       "max": 10.633965492248535
     },
     "stages.dust.lens.kernel.data": {
@@ -1342,7 +1342,7 @@
     },
     "stages.dust.lens.scatter": {
       "bytes": 61280,
-      "fnv": "b778e8bb4c1f0095"
+      "fnv": "02baf8adf40db46a"
     },
     "stages.dust.lens.scatterParams": {
       "bytes": 32,
@@ -1926,9 +1926,9 @@
     },
     "stages.dust.lens.fractions": {
       "bytes": 1200,
-      "fnv": "5bb819a7d315a8e2",
-      "sum": 0.6846011976374484,
-      "max": 0.03411145135760307
+      "fnv": "2d80107097041421",
+      "sum": 0.6823370987284534,
+      "max": 0.03382967785000801
     },
     "stages.dust.lens.haloParams": {
       "bytes": 32,
@@ -1936,9 +1936,9 @@
     },
     "stages.dust.lens.halos": {
       "bytes": 64,
-      "fnv": "c7ebac5946e0854e",
-      "sum": 5.847463607788086,
-      "max": 4.793982028961182
+      "fnv": "3a04a0c17c9fc96d",
+      "sum": 5.813138961791992,
+      "max": 4.81480073928833
     },
     "stages.dust.lens.kernel.data": {
       "bytes": 16384,
@@ -1948,7 +1948,7 @@
     },
     "stages.dust.lens.scatter": {
       "bytes": 2640,
-      "fnv": "757d0264715ef4ef"
+      "fnv": "fb5f4ac60f6ed749"
     },
     "stages.dust.lens.scatterParams": {
       "bytes": 32,
@@ -2182,9 +2182,9 @@
     },
     "stages.dust.lens.fractions": {
       "bytes": 571504,
-      "fnv": "74f05df711a9c2af",
-      "sum": 29.302147802842317,
-      "max": 0.024473091587424278
+      "fnv": "e7b04360c00527c6",
+      "sum": 29.127746631573896,
+      "max": 0.023994145914912224
     },
     "stages.dust.lens.haloParams": {
       "bytes": 32,
@@ -2192,8 +2192,8 @@
     },
     "stages.dust.lens.halos": {
       "bytes": 4096,
-      "fnv": "76def7adbe420781",
-      "sum": 198.2870799973607,
+      "fnv": "9b99c6aefbec1a53",
+      "sum": 197.87301168590784,
       "max": 15.170187950134277
     },
     "stages.dust.lens.kernel.data": {
@@ -2204,7 +2204,7 @@
     },
     "stages.dust.lens.scatter": {
       "bytes": 1280080,
-      "fnv": "c99cdacb78ae7d70"
+      "fnv": "f1ab28b0fd7ae936"
     },
     "stages.dust.lens.scatterParams": {
       "bytes": 32,
@@ -2428,9 +2428,9 @@
     },
     "stages.dust.lens.fractions": {
       "bytes": 9936,
-      "fnv": "87d5c096133d3c62",
-      "sum": 1.2209552672474517,
-      "max": 0.0311236884444952
+      "fnv": "398aa77883975cc7",
+      "sum": 1.2071936914932992,
+      "max": 0.03023998811841011
     },
     "stages.dust.lens.haloParams": {
       "bytes": 32,
@@ -2438,9 +2438,9 @@
     },
     "stages.dust.lens.halos": {
       "bytes": 32,
-      "fnv": "198ace27278fc6ea",
-      "sum": -2.4757213592529297,
-      "max": 2.1034340858459473
+      "fnv": "8b7b6ec742c3fecf",
+      "sum": -2.5035345554351807,
+      "max": 2.1385061740875244
     },
     "stages.dust.lens.kernel.data": {
       "bytes": 8192,
@@ -2450,7 +2450,7 @@
     },
     "stages.dust.lens.scatter": {
       "bytes": 22080,
-      "fnv": "5d593ee732f262f4"
+      "fnv": "10d33b4c38252a40"
     },
     "stages.dust.lens.scatterParams": {
       "bytes": 32,
